@@ -7,6 +7,7 @@
 //!
 //! 插件本身不解释协议字段：入参就是对应协议的原生 JSON body，原样经 [`crate::api::LlmClient`]
 //! 发给上游。这样协议模块新增字段时插件壳不用跟着改。
+//! 例外是模型发现：`models` 会把 `/models` 的元数据解析成稳定结构（见 [`crate::models`]）。
 //!
 //! ## 入参 / 出参
 //!
@@ -177,10 +178,23 @@ impl PluginState {
         json!({ "ok": report.ok, "report": report })
     }
 
-    /// 模型列表（OpenAI 风格）。
-    pub fn models(&self) -> Value {
-        match self.client.models() {
-            Ok(value) => json!({ "ok": true, "data": value }),
+    /// 模型列表：解析上游元数据，并保留原始响应。
+    ///
+    /// 入参可选：
+    /// - `model`：只看一个模型 id；
+    /// - `include_raw`：是否附带上游原始响应，默认 `true`。
+    pub fn models(&self, input: &Value) -> Value {
+        let model = input.get("model").and_then(Value::as_str);
+        let include_raw = input
+            .get("include_raw")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        match self
+            .client
+            .models_response()
+            .and_then(|response| response.into_value(model, include_raw))
+        {
+            Ok(value) => value,
             Err(error) => error.to_json(),
         }
     }
@@ -295,7 +309,7 @@ fn execute(state: &PluginState, method: &str, input: &Value) -> Value {
         "stream" => crate::streaming::start(state, input),
         "stream_poll" => crate::streaming::poll(state, input),
         "stream_cancel" => crate::streaming::cancel(state, input),
-        "models" => state.models(),
+        "models" => state.models(input),
         "test" => {
             let model = input.get("model").and_then(Value::as_str);
             state.test(model)
@@ -688,8 +702,22 @@ impl LlmPlugin {
             ),
             (
                 TOOL_MODELS,
-                "列出上游可用模型（GET /models）。",
-                json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+                "列出上游可用模型及其元数据（GET /models）：展示名称、上下文窗口、输出上限、输入/输出模态、effort 档位与按 API 协议声明的能力。",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "model": {
+                            "type": "string",
+                            "description": "只返回指定模型 id 的元数据；缺省时列出全部。"
+                        },
+                        "include_raw": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "是否附带上游原始 JSON（data 字段）。"
+                        }
+                    },
+                    "additionalProperties": false
+                }),
                 Some(tool_models),
             ),
             (
@@ -704,7 +732,7 @@ impl LlmPlugin {
             ),
             (
                 TOOL_DESCRIBE,
-                "不联网的自描述：协议、端点、认证方式、默认模型与工具清单。",
+                "不联网的自描述：协议、端点、认证方式、默认模型、models 端点与工具清单。",
                 json!({ "type": "object", "properties": {}, "additionalProperties": false }),
                 Some(tool_describe),
             ),

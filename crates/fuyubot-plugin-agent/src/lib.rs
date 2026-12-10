@@ -48,7 +48,7 @@ use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fuyubot_plugin_api::{HostApi, HostExt, Plugin, Subscription, ToolHandle, define_plugin};
+use fuyubot_plugin_api::{HostApi, HostExt, Plugin, Subscription, define_plugin};
 
 use crate::agent::AgentEngine;
 use crate::core::Config;
@@ -57,6 +57,8 @@ use crate::td::TdClient;
 
 /// 插件 id（与 `plugin.json` 一致，也是配置段名）。
 pub const PLUGIN_ID: &str = "fengyegf.agent";
+/// 网关共享服务名（硬依赖 `fengyegf.llm`，由 `Plugin::inject` 声明）。
+pub const GATEWAY_SERVICE: &str = "fengyegf.llm";
 
 /// 当前 unix 秒。
 pub fn unix_now() -> u64 {
@@ -76,6 +78,8 @@ pub struct PluginState {
     pub td: TdClient,
     /// 会话库。
     pub store: SessionStore,
+    /// 持久任务库（任务模式的状态 / 计划 / 轨迹）。
+    pub tasks: Arc<agent::TaskStore>,
     /// Agent 运行时。
     pub engine: AgentEngine,
     /// 长工具结果的短期缓存（分页 / 字段过滤；工具目录写、fengyegf.agent.result 读）。
@@ -102,11 +106,13 @@ impl PluginState {
         let store = SessionStore::open(&config).map_err(|error| error.to_string())?;
         let registry = Arc::new(agent::Registry::new());
         let artifacts = Arc::new(agent::ArtifactStore::new());
+        let tasks = Arc::new(agent::TaskStore::open(&config).map_err(|error| error.to_string())?);
         let engine = AgentEngine::new(
             host,
             Arc::clone(&config),
             Arc::clone(&registry),
             Arc::clone(&artifacts),
+            Arc::clone(&tasks),
         );
         let guard = Mutex::new(agent::Guard::new());
         Ok(Self {
@@ -114,6 +120,7 @@ impl PluginState {
             config,
             td,
             store,
+            tasks,
             engine,
             artifacts,
             registry,
@@ -124,24 +131,33 @@ impl PluginState {
         })
     }
 
-    /// 立刻清理过期会话（`session_ttl_days = 0` 表示永久，直接跳过）。
+    /// 立刻清理过期会话与终态任务（各自的 TTL 为 0 时跳过对应部分）。
     pub fn prune_sessions_now(&self, host: &HostApi) {
-        if self.config.session_ttl_days == 0 {
-            return;
+        if self.config.session_ttl_days > 0 {
+            match self.store.prune() {
+                Ok(removed) if removed > 0 => host.info(&format!(
+                    "agent: 已清理 {removed} 个超过 {} 天的会话",
+                    self.config.session_ttl_days
+                )),
+                Ok(_) => host.info("agent: 会话清理完成（没有过期会话）"),
+                Err(error) => host.warn(&format!("agent: 清理会话失败：{error}")),
+            }
         }
-        match self.store.prune() {
-            Ok(removed) if removed > 0 => host.info(&format!(
-                "agent: 已清理 {removed} 个超过 {} 天的会话",
-                self.config.session_ttl_days
-            )),
-            Ok(_) => host.info("agent: 会话清理完成（没有过期会话）"),
-            Err(error) => host.warn(&format!("agent: 清理会话失败：{error}")),
+        if self.config.task_ttl_days > 0 {
+            match self.tasks.prune(self.config.task_ttl_days) {
+                Ok(removed) if removed > 0 => host.info(&format!(
+                    "agent: 已清理 {removed} 个超过 {} 天的终态任务",
+                    self.config.task_ttl_days
+                )),
+                Ok(_) => {}
+                Err(error) => host.warn(&format!("agent: 清理任务失败：{error}")),
+            }
         }
     }
 
     /// 每小时最多清理一次（worker 空转时调用，避免每来一条消息就扫盘）。
     pub fn maybe_prune_sessions(&self, host: &HostApi) {
-        if self.config.session_ttl_days == 0 {
+        if self.config.session_ttl_days == 0 && self.config.task_ttl_days == 0 {
             return;
         }
         let mut last = self
@@ -182,7 +198,7 @@ struct AgentPlugin {
     subscription: Option<Subscription>,
     stop_subscription: Option<Subscription>,
     service: Option<api::AgentService>,
-    tools: Vec<ToolHandle>,
+    tools: Option<api::ToolBindings>,
     state: Option<Box<PluginState>>,
 }
 
@@ -194,7 +210,7 @@ impl Plugin for AgentPlugin {
             subscription: None,
             stop_subscription: None,
             service: None,
-            tools: Vec::new(),
+            tools: None,
             state: None,
         })
     }
@@ -216,7 +232,7 @@ impl Plugin for AgentPlugin {
 
         // 命令 / 工具 / 服务常开：关掉某一层不是「配置」，是部署事故；要停就停整个插件。
         cmd::register(&self.host);
-        self.tools = api::register_tools(&self.host, state_ptr);
+        self.tools = Some(api::register_tools(&self.host, state_ptr));
         let service = api::AgentService::new(state_ptr);
         let handle = self
             .host
@@ -254,7 +270,7 @@ impl Plugin for AgentPlugin {
         self.host.info(&format!(
             "agent: 已启动（{}；工具 {} 个，命令与服务常开）",
             state.config.summary(),
-            self.tools.len()
+            self.tools.as_ref().map_or(0, api::ToolBindings::len)
         ));
         self.worker = Some(worker);
         self.subscription = Some(subscription);
@@ -269,7 +285,7 @@ impl Plugin for AgentPlugin {
         self.stop_subscription = None;
         self.worker = None;
         self.service = None;
-        self.tools.clear();
+        self.tools = None;
         self.state = None;
         self.host.info("agent: 已停止");
     }
@@ -277,7 +293,7 @@ impl Plugin for AgentPlugin {
     /// 硬依赖 LLM 网关：没装 `fengyegf.llm` 时插件停在 Pending，
     /// 而不是启动后每条消息都只剩失败文案。
     fn inject() -> Vec<String> {
-        vec![crate::core::consts::GATEWAY_SERVICE.to_owned()]
+        vec![crate::GATEWAY_SERVICE.to_owned()]
     }
 }
 

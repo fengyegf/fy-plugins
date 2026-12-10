@@ -1,4 +1,4 @@
-//! `/agent` 命令表：new / list / use / reset / compress / status / help。
+//! `/agent` 命令表：new / list / use / reset / compress / status / models update / help。
 //!
 //! 为什么命令层这么薄：真正的推理在 [`crate::host::worker`] 的主链路里（消息 → 网关 →
 //! 编辑终稿），命令只做"会话管理"——开话题、看列表、清历史、查状态。把它单独一层有三个好处：
@@ -14,6 +14,7 @@ use fuyubot_plugin_api::{HostApi, HostExt};
 use serde_json::json;
 
 use crate::PluginState;
+use crate::agent::{TaskBudget, TaskOutcome, TaskRequest};
 use crate::core::{AgentResult, ChatKey, IncomingMessage, ReplyMode, consts};
 use crate::session::SessionSummary;
 use crate::td::TopicInfo;
@@ -40,8 +41,18 @@ pub enum Subcommand {
     Compress,
     /// `status`：当前会话 / 模型 / 网关 / 话题开关。
     Status,
+    /// `models update`：重新下载 OpenRouter 模型元数据表。
+    ModelsUpdate,
     /// `use <id>`：按 id 查一个会话。
     Use(String),
+    /// `task <目标>`：建立并执行一个持久任务。
+    Task(String),
+    /// `tasks`：列出当前 chat 的任务。
+    Tasks,
+    /// `resume <id>`：从落盘状态继续任务。
+    Resume(String),
+    /// `cancel <id>`：取消任务。
+    Cancel(String),
 }
 
 /// 解析 `/agent` 后面的原文。
@@ -60,7 +71,23 @@ pub fn parse_subcommand(raw_args: &str) -> Subcommand {
         "reset" | "clear" => Subcommand::Reset,
         "compress" | "compact" | "summarize" | "压缩" => Subcommand::Compress,
         "status" | "state" => Subcommand::Status,
+        "models" | "model" | "模型" => {
+            let action = rest.to_ascii_lowercase();
+            if matches!(
+                action.as_str(),
+                "update" | "refresh" | "sync" | "更新" | "刷新"
+            ) {
+                Subcommand::ModelsUpdate
+            } else {
+                Subcommand::Help
+            }
+        }
+        "模型更新" | "models-update" => Subcommand::ModelsUpdate,
         "use" | "switch" => Subcommand::Use(rest.to_owned()),
+        "task" | "run" | "任务" => Subcommand::Task(rest.to_owned()),
+        "tasks" | "jobs" | "任务列表" => Subcommand::Tasks,
+        "resume" | "continue" | "继续" => Subcommand::Resume(rest.to_owned()),
+        "cancel" | "stop" | "取消" => Subcommand::Cancel(rest.to_owned()),
         _ => Subcommand::Help,
     }
 }
@@ -76,6 +103,11 @@ pub fn help_text() -> String {
         "· /agent reset —— 清空当前会话的历史",
         "· /agent compress —— 把历史压成摘要（之后每轮自动带上，类似 harness 的压缩）",
         "· /agent status —— 会话 / 模型 / 网关 / 话题开关",
+        "· /agent models update —— 重新下载 OpenRouter 模型元数据表（首次使用会自动下载）",
+        "· /agent task <目标> —— 建立并执行一个持久任务（计划 / 工具 / 校验 / 证据）",
+        "· /agent tasks —— 查看当前 chat 的任务状态",
+        "· /agent resume <id> —— 从落盘状态继续任务",
+        "· /agent cancel <id> —— 取消任务",
         "· /agent help —— 这份说明",
         "直接发消息（群里先 @ 我）就会走 Agent；不需要每次 new。",
     ]
@@ -208,7 +240,7 @@ fn normalize_title(raw: &str, max_chars: usize) -> String {
 pub fn register(host: &HostApi) {
     let payload = json!({
         "name": "agent",
-        "description": "AI Agent 会话管理：new / list / use / reset / compress / status / help",
+        "description": "AI Agent 会话、持久任务与模型表管理：new / list / use / reset / compress / status / task / tasks / resume / cancel / models update / help",
         "role": "user",
     })
     .to_string();
@@ -237,7 +269,12 @@ pub fn dispatch(state: &PluginState, message: &IncomingMessage) -> AgentResult<O
         Subcommand::Reset => reset_session(state, message)?,
         Subcommand::Compress => compress_session(state, message)?,
         Subcommand::Status => status_text(state, message)?,
+        Subcommand::ModelsUpdate => models_update(state)?,
         Subcommand::Use(raw_id) => use_session(state, message, &raw_id)?,
+        Subcommand::Task(goal) => start_task(state, message, &goal)?,
+        Subcommand::Tasks => list_tasks(state, message)?,
+        Subcommand::Resume(id) => resume_task(state, message, &id)?,
+        Subcommand::Cancel(id) => cancel_task(state, message, &id)?,
     };
     Ok(Some(reply))
 }
@@ -357,7 +394,7 @@ fn status_text(state: &PluginState, message: &IncomingMessage) -> AgentResult<St
         .map(|s| s.summary.chars().count())
         .unwrap_or(0);
     let context = context_label(compacted, summary_chars, count);
-    Ok(format_status(
+    let mut text = format_status(
         &key.file_stem(),
         count,
         &context,
@@ -365,6 +402,28 @@ fn status_text(state: &PluginState, message: &IncomingMessage) -> AgentResult<St
         state.config.reply_mode,
         state.engine.gateway().available(),
         state.config.topic_auto_create,
+    );
+    if let Ok(Some(task)) = state.tasks.active_for(message.chat_id, message.topic_id) {
+        text.push_str(&format!(
+            "\n· 活动任务：{} [{}] · {} 步 / {} 工具 · {} token",
+            task.id,
+            task.status.as_str(),
+            task.usage.steps,
+            task.usage.tool_calls,
+            task.usage.total_tokens
+        ));
+    }
+    Ok(text)
+}
+
+/// `models update`：下载 OpenRouter 表并写入本地缓存。
+fn models_update(state: &PluginState) -> AgentResult<String> {
+    let update = state.engine.refresh_model_table()?;
+    Ok(format!(
+        "OpenRouter 模型表已更新：{} 个模型。\n本地文件：{}\n更新时间（unix）：{}",
+        update.count,
+        update.local_path.display(),
+        update.updated_at
     ))
 }
 
@@ -402,4 +461,156 @@ fn use_session(
             "找不到会话 {id}；用 /agent list 看当前 chat 的会话。"
         )),
     }
+}
+
+/// `task <目标>`：建立持久任务并同步执行到收口。
+fn start_task(
+    state: &PluginState,
+    message: &IncomingMessage,
+    raw_goal: &str,
+) -> AgentResult<String> {
+    let goal = raw_goal.trim();
+    if goal.is_empty() {
+        return Ok(
+            "用法：/agent task <目标>。任务会按计划执行工具、记录轨迹并校验完成。".to_owned(),
+        );
+    }
+    let request = TaskRequest {
+        key: ChatKey::new(message.chat_id, message.topic_id),
+        session_id: None,
+        goal: goal.to_owned(),
+        acceptance: String::new(),
+        origin_message_id: Some(message.message_id),
+        system_prompt: None,
+        model: None,
+        max_tokens: None,
+        budget: TaskBudget::default(),
+        resume: None,
+        user_input: None,
+    };
+    let outcome = state.engine.run_task(&state.store, request)?;
+    Ok(render_task_outcome(&outcome))
+}
+
+/// `tasks`：当前 chat 的任务列表。
+fn list_tasks(state: &PluginState, message: &IncomingMessage) -> AgentResult<String> {
+    let tasks = state.tasks.list(Some(message.chat_id), 20)?;
+    if tasks.is_empty() {
+        return Ok("当前 chat 还没有任务。用 /agent task <目标> 开始一个。".to_owned());
+    }
+    let mut lines = vec!["任务：".to_owned()];
+    for task in tasks {
+        let goal: String = task.goal.chars().take(48).collect();
+        lines.push(format!(
+            "· {} [{}] {} · {} 步 / {} 工具 · {} token",
+            task.id,
+            task.status.as_str(),
+            if goal.trim().is_empty() {
+                "（无目标）"
+            } else {
+                &goal
+            },
+            task.steps,
+            task.tool_calls,
+            task.total_tokens,
+        ));
+    }
+    lines.push("用 /agent resume <id> 继续，/agent cancel <id> 取消。".to_owned());
+    Ok(lines.join("\n"))
+}
+
+/// `resume <id>`：从任务文件继续。
+fn resume_task(
+    state: &PluginState,
+    message: &IncomingMessage,
+    raw_id: &str,
+) -> AgentResult<String> {
+    let (id, answer) = match raw_id.trim().split_once(char::is_whitespace) {
+        Some((id, answer)) => (id.trim(), answer.trim()),
+        None => (raw_id.trim(), ""),
+    };
+    if id.is_empty() {
+        return Ok(
+            "用法：/agent resume <任务 id> [补充回答]。用 /agent tasks 查看当前 chat 的任务。"
+                .to_owned(),
+        );
+    }
+    let task = state
+        .tasks
+        .load(id)?
+        .ok_or_else(|| crate::core::AgentError::BadRequest(format!("任务 {id} 不存在")))?;
+    if task.chat_id != message.chat_id {
+        return Ok(format!(
+            "任务 {id} 属于 chat {}，不能在当前 chat 继续。",
+            task.chat_id
+        ));
+    }
+    let request = TaskRequest {
+        key: ChatKey::new(task.chat_id, task.topic_id),
+        session_id: Some(task.session_id.clone()).filter(|id| !id.trim().is_empty()),
+        goal: task.goal.clone(),
+        acceptance: task.acceptance.clone(),
+        origin_message_id: task.origin_message_id,
+        system_prompt: None,
+        model: None,
+        max_tokens: None,
+        budget: task.budget.clone(),
+        resume: Some(id.to_owned()),
+        user_input: (!answer.is_empty()).then(|| answer.to_owned()),
+    };
+    let outcome = state.engine.run_task(&state.store, request)?;
+    Ok(render_task_outcome(&outcome))
+}
+
+/// `cancel <id>`：把任务标成取消；正在跑的一步会在下一步边界收口。
+fn cancel_task(
+    state: &PluginState,
+    message: &IncomingMessage,
+    raw_id: &str,
+) -> AgentResult<String> {
+    let id = raw_id.trim();
+    if id.is_empty() {
+        return Ok("用法：/agent cancel <任务 id>。".to_owned());
+    }
+    let task = state
+        .tasks
+        .load(id)?
+        .ok_or_else(|| crate::core::AgentError::BadRequest(format!("任务 {id} 不存在")))?;
+    if task.chat_id != message.chat_id {
+        return Ok(format!("任务 {id} 不属于当前 chat。"));
+    }
+    let task = state.tasks.cancel(id, "用户通过 /agent cancel 取消")?;
+    Ok(format!(
+        "任务 {} 已标记为 {}。{}",
+        task.id,
+        task.status.as_str(),
+        if task.status.is_terminal() {
+            ""
+        } else {
+            "正在执行的步骤结束后会停下来。"
+        }
+    ))
+}
+
+/// 任务结果文案。
+fn render_task_outcome(outcome: &TaskOutcome) -> String {
+    let mut text = format!(
+        "任务 {} · {}{}\n\n{}",
+        outcome.task.id,
+        outcome.task.status.as_str(),
+        if let Some(reason) = &outcome.stop_reason {
+            format!("（{reason}）")
+        } else {
+            String::new()
+        },
+        outcome.reply.trim()
+    );
+    text.push_str(&format!(
+        "\n\n步数 {} · 工具 {} · token {} · 证据 {} 条",
+        outcome.task.usage.steps,
+        outcome.task.usage.tool_calls,
+        outcome.task.usage.total_tokens,
+        outcome.task.evidence.len()
+    ));
+    text
 }

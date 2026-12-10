@@ -70,7 +70,7 @@ fn run() -> Result<(), Box<dyn Error>> {
 
     match protocol_name.as_str() {
         "models" => {
-            let value = client.models()?;
+            let value = client.models_response()?.into_value(None, true)?;
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
         "test" => {

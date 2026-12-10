@@ -45,6 +45,7 @@ struct Inner {
 
 struct Entry {
     text: Arc<str>,
+    page_chars: usize,
     created: Instant,
 }
 
@@ -81,7 +82,7 @@ impl ArtifactStore {
     }
 
     /// 存一段结果；返回 artifact id。超过单条上限（太大不适合放内存）返回 None。
-    pub fn put(&self, text: &str) -> Option<String> {
+    pub fn put(&self, text: &str, page_chars: usize) -> Option<String> {
         if self.max_entries == 0
             || self.max_bytes == 0
             || text.is_empty()
@@ -106,6 +107,7 @@ impl ArtifactStore {
             id.clone(),
             Entry {
                 text: Arc::from(text),
+                page_chars: page_chars.max(100),
                 created: Instant::now(),
             },
         );
@@ -113,10 +115,13 @@ impl ArtifactStore {
     }
 
     /// 取一段结果（过期 / 不存在返回 None）。
-    pub fn get(&self, id: &str) -> Option<Arc<str>> {
+    pub fn get(&self, id: &str) -> Option<(Arc<str>, usize)> {
         let mut inner = self.lock();
         prune_locked(&mut inner, self.ttl);
-        inner.entries.get(id).map(|entry| Arc::clone(&entry.text))
+        inner
+            .entries
+            .get(id)
+            .map(|entry| (Arc::clone(&entry.text), entry.page_chars))
     }
 
     /// 当前条数与占用字节。

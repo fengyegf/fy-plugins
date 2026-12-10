@@ -1,22 +1,15 @@
-//! 内置常量：Agent 的确定性行为。
+//! 内置常量：平台契约与安全边界。
 //!
-//! 配置只保留「部署环境真的会不同」的项（模型 / 网关方法 / 准入 / 目录 / TTL / 工具屏蔽）。
-//! 其余旋钮收成常量：会话历史默认**全量携带**，上下文太长用 `/agent compress` 让模型把历史
-//! 压成摘要——而不是让用户去调「每次带几条历史」「工具结果截多少字」这类实现细节。
+//! Agent 的自主节奏不再由「工具最多几轮」「循环最多几轮」这类轮数上限决定：
+//! 模型可以一直调用工具 / 迭代，直到自己收敛；只有真正停滞（同一个工具持续返回
+//! 同一个结果、或模型连续复读同一段文本）时，`agent::loopwatch` 才会自动收口。
 //!
-//! 改这里等于改 Agent 的默认人格与节奏，改之前先想清楚是不是所有人都该跟着变。
+//! 这里只保留 Telegram 限制、上下文 / 落盘的安全边界、流式与超时这些
+//! 「换了部署环境也不会想改」的技术常量。
 
-/// 网关共享服务名（硬依赖 `fengyegf.llm`，由 `Plugin::inject` 声明）。
-pub const GATEWAY_SERVICE: &str = "fengyegf.llm";
 /// 网关方法默认值（`chat` / `messages` / `responses`）。
 pub const DEFAULT_GATEWAY_METHOD: &str = "chat";
 
-/// 模型连续调用工具的最大轮数；用尽后再问一次且不再下发工具，逼它给结论。
-pub const MAX_TOOL_ROUNDS: u32 = 8;
-/// 单个工具结果回填给模型的最大字符数（防止一个工具把上下文撑爆）。
-pub const TOOL_RESULT_MAX_CHARS: usize = 4_000;
-/// 长结果分页时每页的字符数（artifact 第一页也用它）。
-pub const TOOL_RESULT_PAGE_CHARS: usize = 3_500;
 /// 长结果缓存时长（秒）：过期后模型再读会得到「不存在或已过期」。
 pub const ARTIFACT_TTL_SECS: u64 = 600;
 /// 内存里最多缓存多少个长结果。
@@ -25,7 +18,7 @@ pub const ARTIFACT_MAX_ENTRIES: usize = 64;
 pub const ARTIFACT_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 单个长结果的字节上限；超过就不缓存，退回普通截断。
 pub const ARTIFACT_MAX_ITEM_BYTES: usize = 2 * 1024 * 1024;
-/// 读取工具一次最多返回多少逻辑字符（JSON 转义后实际长度可能略多；读工具不再触发分页）。
+/// 读取工具显式 `limit` 的上限；不传 `limit` 时按 artifact 记录 / 模型预算的页长。
 pub const ARTIFACT_READ_MAX_CHARS: usize = 3_500;
 /// 字段过滤默认返回多少个值。
 pub const ARTIFACT_VALUE_DEFAULT_LIMIT: usize = 200;
@@ -85,22 +78,28 @@ pub const RETRY_TIMES: u32 = 2;
 /// 两次重试之间的等待（毫秒）。
 pub const RETRY_DELAY_MS: u64 = 800;
 
-/// 循环模式默认最多迭代轮数（API `run` 不传 max_turns 时）。
-pub const LOOP_MAX_TURNS: u32 = 3;
-
 /// 单会话保留的消息条数上限：只是落盘体积的最后一道闸，超出从最旧的丢。
 /// 想长期记住更早的内容用 `/agent compress`。
 pub const SESSION_MAX_MESSAGES: usize = 2_000;
 /// 会话文件数上限（修剪用）。
 pub const SESSION_MAX_SESSIONS: usize = 500;
 
-/// 压缩摘要的最大字符数（注入提示词时不再无限放大）。
-pub const SUMMARY_MAX_CHARS: usize = 4_000;
-/// 压缩时单条消息进入转录的最大字符数。
-pub const COMPACT_MESSAGE_MAX_CHARS: usize = 4_000;
-/// 压缩转录的总字符上限；超出只保留最近的部分。
-pub const COMPACT_TRANSCRIPT_MAX_CHARS: usize = 120_000;
-/// 压缩请求的 max_tokens。
-pub const COMPACT_MAX_TOKENS: u32 = 2_048;
+/// 任务模式默认最多推进多少步。
+pub const TASK_MAX_STEPS: u32 = 32;
+/// 任务模式默认最多执行多少个工具调用。
+pub const TASK_MAX_TOOL_CALLS: u32 = 96;
+/// 任务模式默认最长墙钟时间（秒）。
+pub const TASK_MAX_SECONDS: u64 = 900;
+/// 任务模式默认 token 预算（0 = 不按 token 收口）。
+pub const TASK_MAX_TOKENS: u64 = 400_000;
+/// 连续失败多少次后终止任务。
+pub const TASK_MAX_CONSECUTIVE_FAILURES: u32 = 4;
+/// 任务上下文里每次带多少条最近轨迹。
+pub const TASK_CONTEXT_TRACE_EVENTS: usize = 20;
+/// 任务上下文 / 校验器输入的字符预算。
+pub const TASK_CONTEXT_MAX_CHARS: usize = 24_000;
+/// 任务终态保留天数（0 = 永久）。
+pub const TASK_TTL_DAYS: u64 = 30;
+
 /// 压缩请求的 temperature（总结要稳，不要发散）。
 pub const COMPACT_TEMPERATURE: f64 = 0.3;

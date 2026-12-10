@@ -15,7 +15,7 @@
   ],
   "depends": ["fengyegf.llm"],
   "provides": ["fengyegf.agent"],
-  "description": "Telegram 侧 AI Agent 运行时：私聊/话题会话、单次与循环推理、Bot-to-Bot 防环、会话 JSON 落盘、历史压缩、长工具结果分页/字段过滤，并把能力暴露成工具与共享服务。",
+  "description": "Telegram 侧 AI Agent 运行时：普通聊天 + 持久任务（目标/计划/预算/工具轨迹/证据/独立完成校验/取消恢复）、网关 /models 与 OpenRouter 本地模型表驱动预算、Bot-to-Bot 防环、会话与任务 JSON 落盘、历史压缩、长工具结果分页/字段过滤，并把能力暴露成工具与共享服务。",
   "homepage": "https://github.com/fengyegf/fy-plugins/tree/main/crates/fuyubot-plugin-agent",
   "config": "config.default.toml"
 }

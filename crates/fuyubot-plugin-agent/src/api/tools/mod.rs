@@ -8,6 +8,7 @@ pub mod result;
 pub mod run;
 pub mod send;
 pub mod session;
+pub mod task;
 pub mod title;
 
 use serde::Deserialize;
@@ -59,6 +60,10 @@ pub(crate) struct TurnArgs {
     pub(crate) mode: Option<String>,
     #[serde(default)]
     pub(crate) max_turns: Option<u32>,
+    #[serde(default)]
+    pub(crate) acceptance: Option<String>,
+    #[serde(default)]
+    pub(crate) budget: Option<Value>,
 }
 
 impl TurnArgs {
@@ -114,6 +119,9 @@ pub(crate) fn turn_value(outcome: TurnOutcome, with_turns: bool) -> Value {
     });
     if outcome.tool_calls > 0 {
         value["tool_calls"] = json!(outcome.tool_calls);
+    }
+    if let Some(reason) = outcome.stop_reason {
+        value["stop_reason"] = json!(reason);
     }
     if with_turns {
         value["turns"] = json!(outcome.turns);

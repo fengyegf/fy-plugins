@@ -28,8 +28,11 @@ mod completion;
 mod engine;
 mod gateway;
 mod guard;
+mod loopwatch;
+mod models;
 mod prompt;
 mod registry;
+mod task;
 mod toolcall;
 mod tools;
 
@@ -39,7 +42,14 @@ pub use engine::AgentEngine;
 pub use engine::StreamOutcome;
 pub use gateway::GatewayClient;
 pub use guard::{Guard, GuardVerdict};
+pub use loopwatch::REPEAT_LIMIT;
+pub use models::{ModelBudget, ModelInfo, ModelUpdate, OPENROUTER_MODELS_URL, ResolvedModel};
 pub use prompt::{PromptBuilder, with_guide};
 pub use registry::{Registration, Registry};
+pub use task::{
+    CONTROL_TOOL, CompletionVerdict, DecisionStatus, NewTask, PlanStep, StepStatus, Task,
+    TaskBudget, TaskDecision, TaskOutcome, TaskRequest, TaskStatus, TaskStore, TaskSummary,
+    TaskUsage, TraceEvent, TraceKind, parse_decision, parse_verdict, render_trace, usage_tokens,
+};
 pub use toolcall::ToolCall;
 pub use tools::RESERVED_TOOLS;

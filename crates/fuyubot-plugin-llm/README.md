@@ -29,6 +29,9 @@ crates/fuyubot-plugin-llm/
     │   ├── error.rs         # LlmError：OpenAI / Anthropic / 网络 / SSE 错误归一
     │   ├── http.rs          # Transport：ureq 封装、认证头、重试、同步 / 流式
     │   └── sse.rs           # SSE 解析器（多行 data、CRLF、注释、[DONE]）
+    ├── models/              # 模型发现：GET /models 与元数据解析
+    │   ├── mod.rs          # 请求 / 解析 / 工具输出
+    │   └── types.rs        # DeepSeek listModels 数据结构
     ├── openai_chat/         # 协议 1：OpenAI Chat Completions
     │   ├── mod.rs           # Client
     │   ├── types.rs         # 请求 / 响应 / 消息 / 工具 / 用量
@@ -64,7 +67,57 @@ plugins/fengyegf.llm/
 | OpenAI Responses | `POST /v1/responses` | `Authorization: Bearer <API Key>` |
 | Anthropic Messages | `POST /v1/messages` | `x-api-key: <API Key>` + `anthropic-version: 2023-06-01` |
 
-三个路径都可以在配置里改；`base_url` 只写到根（OpenAI 官方是 `/v1`），不要带具体端点。
+各协议路径与 `models_path` 都可以在配置里改；`base_url` 只写到根（OpenAI 官方是 `/v1`），不要带具体端点。
+
+### 模型发现（`GET /models`）
+
+`models_path` 默认 `/models`，认证与模型请求一致（`Authorization: Bearer`）。DeepSeek 的
+`listModels` 响应除 `id` / `object` / `owned_by` 外，还会声明：
+
+- `name`：展示名称；
+- `context_window`：上下文窗口（输入 + 输出 token 合计）；
+- `max_output_tokens`：单次输出上限；
+- `input_modalities` / `output_modalities`：输入 / 输出模态；
+- `effort.supported_levels` / `effort.default_level`：思考模式下的推理强度档位；
+- `api_capabilities.<protocol>`：按 API 协议声明的行为（目前已知 `anthropic_messages`）。
+
+`fengyegf.llm.models` 默认返回解析后的 `models`，并保留上游原始 JSON 在 `data`：
+
+```json
+{
+  "ok": true,
+  "object": "list",
+  "count": 2,
+  "models": [
+    {
+      "id": "deepseek-flash",
+      "object": "model",
+      "owned_by": "deepseek",
+      "name": "DeepSeek-V4.1-Flash",
+      "context_window": 1048576,
+      "max_output_tokens": 393216,
+      "input_modalities": ["text", "image"],
+      "output_modalities": ["text"],
+      "effort": {
+        "supported_levels": ["low", "high", "max"],
+        "default_level": "high"
+      },
+      "api_capabilities": {
+        "anthropic_messages": {
+          "system_prompt_update": "in-history",
+          "tool_update": "addition-only"
+        }
+      }
+    }
+  ]
+}
+```
+
+- 默认附带 `data` 字段，内容为上游 `/models` 的原始响应；上例只展示解析后的 `models`；
+- 可选 `{"model":"deepseek-flash"}` 只取一个模型；找不到会明确报错；
+- 可选 `{"include_raw":false}` 不返回原始 `data`；
+- 经典 OpenAI `/models`（只有 `id` / `object` / `owned_by` / `created`）也能解析：
+  `name` 回退到 `id`，未知字段进入模型的 `extra`；缺省元数据保持 `null`，不臆造。
 
 ### HTTPS
 
@@ -247,6 +300,8 @@ for event in stream.by_ref() {
 
 - `LlmClient::from_env()`：从 `FUYUBOT_LLM_*` 环境变量构造；
 - `LlmClient::test(model)`：三个协议各发一个最小请求，返回 `TestReport`；
+- `LlmClient::models()`：`GET /models` 的原始 JSON；
+- `LlmClient::models_response()`：原始响应 + 解析后的 `ModelList`（DeepSeek 元数据）；
 - `LlmClient::describe()`：不联网的能力清单；
 - 三个类型化客户端：`openai_chat()` / `openai_responses()` / `anthropic_messages()`。
 
@@ -259,9 +314,9 @@ for event in stream.by_ref() {
 | `fengyegf.llm.chat` | Chat Completions 原生 body | 同步返回上游 JSON |
 | `fengyegf.llm.responses` | Responses 原生 body | 同步返回上游 JSON |
 | `fengyegf.llm.messages` | Messages 原生 body | 同步返回上游 JSON |
-| `fengyegf.llm.models` | `{}` | `GET /models` |
+| `fengyegf.llm.models` | `{"model":"…","include_raw":true}`（均可选） | `GET /models`：解析元数据 + 保留原始响应 |
 | `fengyegf.llm.test` | `{"model":"…"}` | 三协议自检（延迟 / 文本 / 错误） |
-| `fengyegf.llm.describe` | `{}` | 协议、端点、认证、默认模型、工具清单 |
+| `fengyegf.llm.describe` | `{}` | 协议、端点、认证、默认模型、models 端点、工具清单 |
 
 ### 共享服务（其它插件）
 
@@ -343,7 +398,7 @@ cargo run -p fuyubot-plugin-llm --example probe -- --protocol chat --prompt "你
 # 直接喂协议原生 body（tools / vision / 结构化输出等）
 cargo run -p fuyubot-plugin-llm --example probe -- --protocol chat --json body.json
 
-# 模型列表
+# 模型列表（元数据 + 原始响应）
 cargo run -p fuyubot-plugin-llm --example probe -- --protocol models
 ```
 

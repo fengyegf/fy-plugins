@@ -5,7 +5,9 @@
 
 use serde_json::{Value, json};
 
-use crate::core::{ChatMessage, consts};
+use crate::core::ChatMessage;
+
+use super::models::ModelBudget;
 
 /// 压缩器的系统提示。
 pub const COMPACT_SYSTEM_PROMPT: &str = r#"你是会话压缩器。输入是一段 Telegram 对话（开头可能已经带一份先前摘要）。请把它压缩成一份「后续对话可以直接接着聊」的摘要。
@@ -21,7 +23,7 @@ pub const COMPACT_SYSTEM_PROMPT: &str = r#"你是会话压缩器。输入是一�
 ///
 /// 单条消息与总长度都有上限：压缩是「把长的压短」，不是把整本聊天记录塞给模型；
 /// 超长时保留**最近**的部分（最近发生了什么比一年前的寒暄更值得留）。
-pub fn transcript(summary: &str, messages: &[ChatMessage]) -> String {
+pub fn transcript(summary: &str, messages: &[ChatMessage], budget: &ModelBudget) -> String {
     let mut body = String::new();
     for message in messages {
         let content = message.content.trim();
@@ -35,13 +37,13 @@ pub fn transcript(summary: &str, messages: &[ChatMessage]) -> String {
         };
         body.push_str(role);
         body.push('：');
-        body.push_str(&truncate_chars(content, consts::COMPACT_MESSAGE_MAX_CHARS));
+        body.push_str(&truncate_chars(content, budget.compact_message_max_chars));
         body.push('\n');
     }
-    if body.chars().count() > consts::COMPACT_TRANSCRIPT_MAX_CHARS {
+    if body.chars().count() > budget.compact_transcript_max_chars {
         body = format!(
             "（更早的对话过长，已省略）\n{}",
-            tail_chars(&body, consts::COMPACT_TRANSCRIPT_MAX_CHARS)
+            tail_chars(&body, budget.compact_transcript_max_chars)
         );
     }
     let summary = summary.trim();
@@ -63,8 +65,8 @@ pub fn request_messages(transcript: &str) -> Vec<Value> {
     ]
 }
 
-/// 摘要规范化：压掉多余空行，截到 `SUMMARY_MAX_CHARS`。
-pub fn normalize_summary(raw: &str) -> String {
+/// 摘要规范化：压掉多余空行，截到模型预算里的摘要上限。
+pub fn normalize_summary(raw: &str, budget: &ModelBudget) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut blank = 0usize;
     for line in raw.trim().lines() {
@@ -80,7 +82,7 @@ pub fn normalize_summary(raw: &str) -> String {
         out.push_str(line);
         out.push('\n');
     }
-    truncate_chars(out.trim(), consts::SUMMARY_MAX_CHARS)
+    truncate_chars(out.trim(), budget.summary_max_chars)
 }
 
 /// 按字符截断（不按字节，避免切坏多字节字符）。

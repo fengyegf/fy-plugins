@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::core::{AuthMode, ClientConfig, LlmResult, SseEvent, SseResponse, Transport};
+use crate::models::ModelsResponse;
 
 /// 三个受支持的协议。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -268,6 +269,20 @@ impl LlmClient {
             .request_json("GET", &self.config().models_path, AuthMode::Bearer, None)
     }
 
+    /// `GET /models`：同时返回上游原始响应与解析后的模型元数据。
+    ///
+    /// 相比 [`Self::models`]，这里会按 DeepSeek `listModels` 的字段解析
+    /// `name` / `context_window` / `max_output_tokens` / 模态 / `effort` /
+    /// `api_capabilities`；未知字段仍在 [`crate::models::ModelInfo::extra`] 里保留。
+    pub fn models_response(&self) -> LlmResult<ModelsResponse> {
+        crate::models::fetch(&self.transport, &self.config().models_path)
+    }
+
+    /// 模型列表端点的绝对 URL（描述 / 排错用）。
+    pub fn models_endpoint(&self) -> String {
+        self.config().endpoint(&self.config().models_path)
+    }
+
     /// 自检：用最小请求依次测试三个协议。
     ///
     /// 这个接口同时服务三件事：插件 `fengyegf.llm.test` 工具、部署后验证、CI 冒烟。
@@ -351,6 +366,11 @@ impl LlmClient {
             "default_headers": config.headers,
             "timeout_secs": config.timeout_secs,
             "max_retries": config.max_retries,
+            "models": json!({
+                "path": config.models_path,
+                "endpoint": self.models_endpoint(),
+                "metadata": "DeepSeek listModels（展示名称 / 上下文窗口 / 输出上限 / 模态 / effort / api_capabilities）",
+            }),
         })
     }
 }

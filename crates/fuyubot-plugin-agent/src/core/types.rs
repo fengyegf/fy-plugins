@@ -354,13 +354,15 @@ impl ChatMessage {
     }
 }
 
-/// 推理模式：单次 = 一次调用；循环 = 多轮直到收敛 / 达到上限。
+/// 推理模式：单次 = 一次调用；循环 = 多轮直到模型收敛 / 监控判定停滞。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunMode {
     /// 单次对话。
     Single,
-    /// 循环对话（Agent 迭代）。
+    /// 持久任务（真 Agent）：计划、工具轨迹、完成校验。
+    Agent,
+    /// 循环对话（Agent 迭代；默认不封顶，调用方可选 max_turns）。
     Loop,
 }
 
@@ -369,7 +371,8 @@ impl RunMode {
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
             "single" | "once" | "one" | "turn" => Some(Self::Single),
-            "loop" | "agent" | "iter" | "iterate" => Some(Self::Loop),
+            "task" | "agent" => Some(Self::Agent),
+            "loop" | "iter" | "iterate" => Some(Self::Loop),
             _ => None,
         }
     }
@@ -378,6 +381,7 @@ impl RunMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Single => "single",
+            Self::Agent => "task",
             Self::Loop => "loop",
         }
     }
@@ -406,9 +410,12 @@ pub struct TurnOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub turns: u32,
-    /// 这一轮实际执行了几次工具调用（0 = 纯文本）。
+    /// 这一轮执行了几轮工具调用（0 = 纯文本）。
     #[serde(default)]
     pub tool_calls: u32,
+    /// 监控判定停滞时的原因；正常收敛为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
     #[serde(default)]
     pub usage: Value,
 }

@@ -12,6 +12,7 @@
 //! ```text
 //! src/
 //! ├── core/                 # 与协议无关：配置、错误、HTTP、SSE
+//! ├── models/               # 模型发现：GET /models 与元数据解析
 //! ├── openai_chat/          # 协议 1：请求 / 响应 / 流式 / 客户端
 //! ├── openai_responses/     # 协议 2
 //! ├── anthropic_messages/   # 协议 3
@@ -53,6 +54,7 @@
 pub mod anthropic_messages;
 pub mod api;
 pub mod core;
+pub mod models;
 pub mod openai_chat;
 pub mod openai_responses;
 pub mod plugin;
@@ -63,4 +65,7 @@ pub use api::{LlmClient, Protocol, ProtocolTest, RawStream, TestReport, value_to
 pub use core::{
     AuthMode, ClientConfig, DEFAULT_ANTHROPIC_VERSION, DEFAULT_BASE_URL, LlmError, LlmResult,
     SseEvent, SseReader, Transport,
+};
+pub use models::{
+    AnthropicMessagesCapabilities, ApiCapabilities, Effort, ModelInfo, ModelList, ModelsResponse,
 };

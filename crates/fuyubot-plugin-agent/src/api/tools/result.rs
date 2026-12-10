@@ -105,7 +105,7 @@ impl ResultArgs {
 pub fn handle(state: &PluginState, input: &Value) -> AgentResult<Value> {
     let args: ResultArgs = parse_args(input)?;
     let id = args.artifact()?;
-    let text = state.artifacts.get(id).ok_or_else(|| {
+    let (text, page_chars) = state.artifacts.get(id).ok_or_else(|| {
         AgentError::BadRequest(format!(
             "artifact {id} 不存在或已过期（长结果只在内存保留约 {} 分钟）",
             consts::ARTIFACT_TTL_SECS / 60
@@ -128,19 +128,17 @@ pub fn handle(state: &PluginState, input: &Value) -> AgentResult<Value> {
     };
 
     if paths.is_empty() {
-        page_text(text.as_ref(), id, &args)
+        page_text(text.as_ref(), id, &args, page_chars)
     } else {
-        filter_json(text.as_ref(), id, &paths, &args)
+        filter_json(text.as_ref(), id, &paths, &args, page_chars)
     }
 }
 
 /// 按字符偏移 / 页读原文。
-fn page_text(text: &str, id: &str, args: &ResultArgs) -> AgentResult<Value> {
+fn page_text(text: &str, id: &str, args: &ResultArgs, page_chars: usize) -> AgentResult<Value> {
     let total = text.chars().count();
-    let limit = args
-        .limit
-        .unwrap_or(consts::ARTIFACT_READ_MAX_CHARS)
-        .clamp(100, consts::ARTIFACT_READ_MAX_CHARS);
+    let page_chars = page_chars.max(100);
+    let limit = args.limit.unwrap_or(page_chars).clamp(100, page_chars);
     let offset = match args.offset {
         Some(offset) => offset.min(total),
         None => {
@@ -173,7 +171,13 @@ fn page_text(text: &str, id: &str, args: &ResultArgs) -> AgentResult<Value> {
 }
 
 /// 按 JSON 路径只取关心的字段：保持 JSON 里的顺序，按 item_offset / item_limit 分批。
-fn filter_json(text: &str, id: &str, paths: &[String], args: &ResultArgs) -> AgentResult<Value> {
+fn filter_json(
+    text: &str,
+    id: &str,
+    paths: &[String],
+    args: &ResultArgs,
+    page_chars: usize,
+) -> AgentResult<Value> {
     let root: Value = serde_json::from_str(text).map_err(|_| {
         AgentError::BadRequest("该 artifact 不是 JSON，只能按 page / offset 翻阅".to_owned())
     })?;
@@ -234,8 +238,7 @@ fn filter_json(text: &str, id: &str, paths: &[String], args: &ResultArgs) -> Age
                 "next_item_offset": next_offset(start, returned, matched),
             })
         };
-        if response.to_string().chars().count() <= consts::ARTIFACT_READ_MAX_CHARS || returned == 0
-        {
+        if response.to_string().chars().count() <= page_chars || returned == 0 {
             return Ok(response);
         }
         returned -= 1;

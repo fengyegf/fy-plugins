@@ -59,6 +59,10 @@ pub struct Config {
     pub session_dir: String,
     /// 会话自动清理天数；0 = 永久保留（不自动删、也不按数量修剪）。
     pub session_ttl_days: u64,
+    /// 任务落盘目录；空 = `data/plugins/fengyegf.agent/tasks`。
+    pub task_dir: String,
+    /// 终态任务保留天数；0 = 永久保留。
+    pub task_ttl_days: u64,
 }
 
 impl Default for Config {
@@ -81,6 +85,8 @@ impl Default for Config {
             topic_auto_create: true,
             session_dir: String::new(),
             session_ttl_days: 7,
+            task_dir: String::new(),
+            task_ttl_days: consts::TASK_TTL_DAYS,
         }
     }
 }
@@ -121,11 +127,34 @@ impl Config {
         }
     }
 
+    /// OpenRouter 模型表落盘位置：优先跟会话目录同级，避免把插件数据散到宿主根目录。
+    pub fn models_cache_path(&self) -> PathBuf {
+        let sessions = self.session_path();
+        let base = sessions
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("data").join("plugins").join(PLUGIN_ID));
+        base.join("models").join("openrouter.json")
+    }
+
+    /// 任务落盘目录（空配置 → 实例工作目录下的 data/plugins/<id>/tasks）。
+    pub fn task_path(&self) -> PathBuf {
+        let configured = self.task_dir.trim();
+        if configured.is_empty() {
+            PathBuf::from("data")
+                .join("plugins")
+                .join(PLUGIN_ID)
+                .join("tasks")
+        } else {
+            PathBuf::from(configured)
+        }
+    }
+
     /// 一行摘要（启动日志与 describe 用）。
     pub fn summary(&self) -> String {
         format!(
             "网关 {}:{}，模型 {}，回复 {:?}，会话目录 {}",
-            consts::GATEWAY_SERVICE,
+            crate::GATEWAY_SERVICE,
             self.gateway_method,
             if self.model.trim().is_empty() {
                 "网关默认"

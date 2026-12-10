@@ -399,7 +399,7 @@ fn sort_newest_first(sessions: &mut [Session]) {
 ///
 /// Windows 上 `rename` 底层是 `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`，目标存在也能替换；
 /// 写失败时删掉临时文件，不给下一次读留下垃圾。
-fn atomic_write(path: &Path, bytes: &[u8]) -> AgentResult<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> AgentResult<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)
         .map_err(|error| AgentError::Store(format!("建目录 {} 失败：{error}", parent.display())))?;

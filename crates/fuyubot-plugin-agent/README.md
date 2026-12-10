@@ -1,7 +1,8 @@
 # AI Agent 运行时（`fengyegf.agent`）
 
-Telegram 侧的 **AI Agent 运行时**：把私聊 / 群话题接上大模型，把回复发回 Telegram，
-并把「对话能力」暴露成工具与共享服务。它**不是** LLM 网关——网关是 `fengyegf.llm`，
+Telegram 侧的 **AI Agent 运行时**：把私聊 / 群话题接上大模型，把回复发回 Telegram；
+既能单轮聊天，也能建立**持久任务**（目标 / 计划 / 工具轨迹 / 预算 / 校验 / 恢复），
+并把「对话与任务能力」暴露成工具与共享服务。它**不是** LLM 网关——网关是 `fengyegf.llm`，
 本插件只通过共享服务调它，自己不建 HTTP 客户端、不存 API Key。
 
 - 插件 id：`fengyegf.agent`
@@ -20,10 +21,11 @@ Telegram 侧的 **AI Agent 运行时**：把私聊 / 群话题接上大模型，
 | --- | --- |
 | 监听 `updateNewMessage`、解析消息 / 话题 / 发送者 | 大模型协议（OpenAI / Anthropic / Responses） |
 | 按 `chat + topic` 归档会话，JSON 落盘、重启不丢 | HTTP / SSE / 认证 / 重试 / Key 管理 |
-| 提示词组装、单次 / 循环推理、历史压缩 | 大模型协议 / HTTP / 鉴权 / Key（全归网关；本插件只拼会话） |
+| 提示词组装、单次推理、历史压缩 | 大模型协议 / HTTP / 鉴权 / Key（全归网关；本插件只拼会话） |
 | 工具调用：宿主工具表 + 插件共享服务（describe / invoke）按协议下发给模型，同步执行并回填 | 工具 / 服务的实现（由宿主与各插件提供，本插件只转发 JSON） |
+| **持久任务**：状态机、计划、步骤预算、工具轨迹、证据、独立完成校验、取消 / 恢复 | 跨进程调度大模型（任务执行仍由调用线程同步推进） |
 | 防环：去重、Bot-to-Bot 频率与深度、白名单（人类消息不做限速） | 图片 / 语音等媒体理解（只把类型占位交给模型） |
-| `/agent` 命令、6 个工具、共享服务 `fengyegf.agent` | 跨插件编排（只做被动调用方给出的 JSON） |
+| `/agent` 命令、7 个工具、共享服务 `fengyegf.agent` | 跨插件编排（只做被动调用方给出的 JSON） |
 
 ## 目录
 
@@ -38,19 +40,22 @@ crates/fuyubot-plugin-agent/
     ├── core/                # 纯数据与配置：不依赖宿主，方便单测
     │   ├── types.rs         # ChatKey / IncomingMessage / ChatMessage / TurnRequest…
     │   ├── quote.rs         # 引用回复的上下文块（纯渲染，可单测）
-    │   ├── consts.rs        # 内置常量：流式 / 超时 / 工具轮数 / 截断长度 / 压缩额度
+    │   ├── consts.rs        # 内置常量：流式 / 超时 / Telegram 限制 / 上下文与落盘边界
     │   ├── config.rs        # Config：解析 [plugin.fengyegf.agent]，给全量默认值
     │   └── error.rs         # AgentError：稳定 code，工具 / 服务回包复用
     ├── td/                  # 唯一碰 TDLib 的地方（同步阻塞；message.rs = 取被引用消息）
     ├── agent/               # Agent 运行时：GatewayClient / PromptBuilder / Guard / AgentEngine
     │   ├── compact.rs       # 历史压缩：会话转录 + 压缩器提示词（纯文本处理）
     │   ├── artifact.rs      # 长工具结果缓存：分页信封 + JSON 路径选择
+    │   ├── loopwatch.rs     # 工具 / 多轮停滞监控：重复结果与复读文本自动收口
+    │   ├── task.rs          # 持久任务：状态机 / 计划 / 预算 / 轨迹 / 控制协议 / 校验
+    │   ├── models.rs        # 模型发现：网关 /models 元数据 → 上下文 / 输出 / 压缩预算
     │   ├── tools.rs         # 工具表 + 插件服务 → 协议工具定义 + 执行（消费方模板）
     │   └── toolcall.rs      # 工具调用 / 结果回填的协议形状（纯函数）
     ├── session/             # 会话与 JSON 落盘（原子写，按 chat + topic 一文件）
-    ├── api/                 # 对外接口：6 个工具 + 共享服务 fengyegf.agent
+    ├── api/                 # 对外接口：7 个工具 + 共享服务 fengyegf.agent
     │   ├── mod.rs           # 注册 / 按方法名分发 / FFI 边界 / describe
-    │   └── tools/           # 一个工具一个文件：chat / run / send / session / title / result
+    │   └── tools/           # 一个工具一个文件：chat / run / send / session / title / result / task
     ├── cmd.rs               # /agent 命令表：解析 → 会话管理动作 → 文案
     └── host/
         ├── mod.rs
@@ -83,7 +88,7 @@ updateNewMessage
       → td::send_text_draft        空草稿 = 客户端自带的 Thinking… 占位
       → 网关支持 stream → stream + stream_poll：每块增量直接更新草稿（首字延迟真实下降）
         网关不支持 / 群聊 → AgentEngine::run 同步拿终稿，再按块回放草稿
-      → 模型要调工具 → 同步执行宿主工具 → 结果回填再问一次（内置最多 8 轮）
+      → 模型要调工具 → 同步执行宿主工具 → 结果回填再问一次（不封顶，重复结果自动收口）
       → td::send_text / send_rich  正式消息落地，草稿自动消失；不引用原消息
       → session 追加落盘
 ```
@@ -151,7 +156,12 @@ Telegram 的 `updateNewMessage` 里，`reply_to`（`messageReplyToMessage`）**�
 
 **设计原则**：Agent 的行为尽量确定，配置只留「部署环境真的会不同」的项。会话历史默认
 **全量携带**（没有「每次带几条」），上下文太长用 `/agent compress` 让模型压成摘要；
-流式节奏、工具轮数、截断长度、重试次数、连发合并窗口等都在 `src/core/consts.rs` 里写成常量，不开放配置。
+流式节奏、超时、重试次数、连发合并窗口等平台边界仍在 `src/core/consts.rs` 里；
+**工具结果 / 压缩转录 / 回复输出这些模型相关预算不再写死**，而是每轮从网关
+`/models` 的 `context_window` / `max_output_tokens` 推导（按 TTL 缓存，拿不到元数据时
+才用兜底值）。普通聊天仍由模型自己收敛，只有连续重复（同一工具持续返回同一结果 /
+连续复读同一段文本）时才由 `agent::loopwatch` 自动停止；**任务模式不同**：它必须有
+步数 / 工具 / 墙钟 / token 预算，并由运行时判定完成，不靠自然语言里的 `DONE`。
 
 ```toml
 [plugin.fengyegf.agent]
@@ -164,7 +174,7 @@ topic_auto_create = true
 | --- | --- | --- |
 | `enabled` | `true` | 总开关。关掉 = 不订阅、不注册工具 / 服务，插件仍在进程里可见 |
 | `gateway_method` | `"chat"` | 走网关的哪个方法（`chat` / `messages` / `responses`） |
-| `model` | `""` | 空 = 用网关的默认模型 |
+| `model` | `""` | 空 = 用网关的默认模型；随后通过网关 `/models` 读取该模型元数据，驱动上下文 / 输出 / 压缩预算 |
 | `system_prompt` | 内置一句 | 系统提示词；留空则不注入 `system` 消息（富消息语法说明始终附加） |
 | `reply_mode` | `"rich"` | 终稿形态：`plain` / `markdown` / `rich`（失败逐级降级）。rich = `inputMessageRichMessage` |
 | `stream_replies` | `true` | 私聊用 TDLib 草稿消息做官方流式；关掉 = 直接发终稿 |
@@ -173,16 +183,82 @@ topic_auto_create = true
 | `group_require_mention` | `true` | 群里必须 @ 我（或回复我的消息）才接 |
 | `allow_bots` | `false` | Bot-to-Bot 总开关；默认关 |
 | `bot_allowlist` | `[]` | 允许对话的对端 bot 用户名（不带 @）；空 = 只按 `allow_bots` |
-| `tool_denylist` | `[]` | 额外不下发的工具名：精确名或以 `*` 结尾的前缀（如 `fengyegf.agent.run`、`my.plugin.*`）；只能追加，`fuyubot.td.functions` 是内置屏蔽、删不掉 |
+| `tool_denylist` | `[]` | 额外不下发的工具名：精确名或以 `*` 结尾的前缀（如 `my.plugin.*`）；只能追加，`fuyubot.td.functions` 与 `fengyegf.agent.run/chat/task` 是内置屏蔽、删不掉 |
 | `topic_auto_create` | `true` | 私聊首条消息自动开话题（新会话） |
 | `session_dir` | `""` | 会话落盘目录；空 = `data/plugins/fengyegf.agent/sessions` |
 | `session_ttl_days` | `7` | 会话自动清理天数（启动时 + 每小时检查）；`0` = 永久保留，不自动删 |
+| `task_dir` | `""` | 任务落盘目录；空 = `data/plugins/fengyegf.agent/tasks` |
+| `task_ttl_days` | `30` | 终态任务清理天数；`0` = 永久保留 |
 
 > 旧版本里的 `max_history` / `model_tools` / `max_tool_rounds` / `tool_result_max_chars` /
 > `stream_*` / `retry_*` / `failure_text` / `quote_*` / `bot_max_depth` / `bot_rate_limit_secs` /
 > `dedupe_window_secs` / `topic_title_*` / `topic_icon_color` / `session_max_*` / `commands` /
 > `tools` / `service` / `loop_max_turns` / `max_tokens` / `temperature` / `gateway_service` 等键
 > 已移除：留着不会报错，但不再生效；需要改这些行为就改代码里的常量。
+
+### 持久任务（真 Agent）
+
+普通聊天是「一条消息 → 一次回复」；任务模式是「一个目标 → 可恢复的多步执行」。
+它由 `/agent task <目标>`、`/agent resume <id>` 或 API / 工具 `fengyegf.agent.task` 启动：
+
+```text
+create task
+  → 每步重组上下文（目标 / 验收 / 计划 / 进度 / 最近轨迹 / 会话摘要）
+  → 模型可调工具；工具结果回填并写 trace.jsonl
+  → 模型必须调用 fengyegf.agent.control 提交 continue / done / need_user / failed
+  → continue：更新计划和进度，继续下一步
+  → done：运行时检查最终答复、工具错误和 evidence；再跑一次独立完成校验
+  → need_user：落盘为 waiting_user，回答后用 /agent resume <id> <回答> 继续
+  → 预算 / 连续失败 / 原地空转超限：终止并写清原因
+```
+
+任务文件是唯一真相源：
+
+```text
+data/plugins/fengyegf.agent/tasks/<task_id>/
+├── task.json     # 目标 / 状态 / 计划 / 预算 / usage / 结果 / evidence
+└── trace.jsonl   # 步骤 / assistant / tool_call / tool_result / decision / verification
+```
+
+关键规则：
+
+- **完成不是模型自报**：`DONE` 文本不再被任务运行时接受；必须 `control.status = done`，
+  且最终 `reply` 非空；执行过工具时 `evidence` 必须非空；本轮有工具失败时直接拒绝完成；
+- **独立校验**：`done` 后默认再调一次无工具的校验器，只输出
+  `{"complete":true|false,"missing":[…],"reason":"…"}`；未通过会把缺失项写回
+  `feedback`，让执行模型继续补；
+- **硬预算**：默认最多 32 步 / 96 次工具 / 900 秒 / 400k token，连续失败 4 次终止；
+  API 可用 `budget` 覆盖，`0` 表示该维度不设限；
+- **能力收窄**：任务默认屏蔽 `fengyegf.agent.run/chat/session/task/control` 等自我递归入口；
+  `budget.allowed_tools` 可再按精确名或 `前缀*` 收窄；
+- **可恢复**：任务状态和工具轨迹逐步落盘；进程重启后可 `/agent resume <id>`。
+
+### 模型发现与预算
+
+agent 不维护自己的模型清单，也不写死某个模型的上下文 / 输出上限。每轮首次用到模型时：
+
+1. 调用网关共享服务 `fengyegf.llm` 的 `models` 方法（等价于上游 `GET /models`），
+   请求 `include_raw = false`；
+2. 模型选择顺序：请求里的 `model` → agent 配置 `model` → 网关 `describe.default_model`
+   → `/models` 第一个模型；
+3. 从命中的模型对象读取 `context_window` / `max_output_tokens`，推导工具结果上限、
+   artifact 分页大小、压缩转录上限、摘要上限、压缩与普通回复的 `max_tokens`；
+4. 网关列表缺字段（经典 OpenAI `/models`）时，用 OpenRouter 模型表按模型 id / 路径尾段
+   补齐 `context_window`、`max_output_tokens`、名称与模态；网关列表完全失败时直接使用
+   OpenRouter 表；
+5. 结果缓存 5 分钟。两边都没有元数据时，逐项退回安全兜底值，不臆造模型能力。
+
+OpenRouter 表来自 `https://openrouter.ai/api/v1/models`：
+
+- **首次使用自动下载**，写到 `data/plugins/fengyegf.agent/models/openrouter.json`
+  （自定义 `session_dir` 时放在其同级 `models/` 目录）；文件同时保留 OpenRouter
+  原始 `data` 和规范化后的 `models`；
+- 写入成功后**不会自动更新**，后续只读本地表；需要更新时执行
+  `/agent models update`；
+- 下载 / 刷新失败不会阻塞聊天，只记录警告并继续用网关元数据 / 兜底预算。
+
+`describe.config.model_profile` 会显示最近一次缓存到的模型与推导预算；未发生过对话时
+为 `null`。
 
 ### 上下文与压缩
 
@@ -193,7 +269,7 @@ Agent 默认**记得整个会话**：每轮请求都带这个会话的全部历�
 1. agent 把当前历史拼成转录，调一次网关，让模型输出一份「后续可以直接接着聊」的摘要；
 2. 摘要落进会话（`summary`），消息清空；`/agent reset` 会连摘要一起清；
 3. 之后每轮请求在系统提示后注入这份摘要（system 消息），再带压缩之后产生的新消息；
-4. **压缩失败不落盘**：网关报错时原历史一条不动；摘要超过 4000 字会截断。
+4. **压缩失败不落盘**：网关报错时原历史一条不动；摘要超过当前模型预算会截断。
 
 **不自动压缩**：什么时候压由用户 / 调用方决定——想省额度就手动压，想保留原文就不压。
 
@@ -233,18 +309,19 @@ provide_service」的落点。条目数见 `describe` 回包的 `registry.count`
 ### 共享服务 `fengyegf.agent`
 
 其它插件按名字调用（`host.call_service("fengyegf.agent", "chat", input)`），
-入参 / 出参都是 JSON 对象。服务名 `fengyegf.agent`，一共 9 个方法：
+入参 / 出参都是 JSON 对象。服务名 `fengyegf.agent`，一共 10 个方法：
 
 | 方法 | 用途 |
 | --- | --- |
 | `chat` | 单次完成：带 `chat_id` 时按会话取历史并落盘（`RunMode::Single`、1 轮），不带则直通网关、不落历史 |
-| `run` | 在某个会话上跑一轮（带历史、可循环迭代） |
+| `run` | 真 Agent 任务（默认 `mode=task`）：建立持久任务、按计划执行工具、校验完成；`single` 只跑一轮 |
 | `send` | 主动往指定 chat / topic 发一条消息（markdown 优先富消息，失败逐级降级） |
 | `session` | 会话管理：`list` / `get` / `reset` / `delete` / `create` / `compress`（`get` 优先用 `id`，否则 `chat_id + topic_id`） |
 | `describe` | 能力 / 配置自检（不联网、不发请求；含 `registry.count`） |
 | `register` | 注册一条能力（提供方调它）：`{name, description, input_schema, service, capability, …}` |
 | `unregister` | 注销自己注册的能力（只有登记方能删） |
 | `registry` | 当前注册表快照（诊断 / 自检） |
+| `task` | 持久任务：`start` / `list` / `get` / `cancel` / `resume` |
 
 成功与失败统一形状：
 
@@ -292,23 +369,27 @@ FFI 边界还有两个兜底码：`panic`（处理器 panic 被 `catch_unwind` �
 {"ok": true, "session": null, "reply": "……", "model": "deepseek-chat", "usage": {}}
 ```
 
-#### `run`：会话内一轮（可循环）
+#### `run`：任务或单轮
 
-入参与 `chat` 相同，额外两个可选键：
+入参与 `chat` 相同，额外键：
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `mode` | `loop` | `single` 只跑一轮；`loop` 迭代到收敛或达到 `max_turns` |
-| `max_turns` | `3` | 循环上限；`single` 时固定 1 |
+| `mode` | `task` | `single` 只跑一轮；`task`（别名 `loop` / `agent`）走持久任务运行时 |
+| `acceptance` | `""` | 任务的验收条件；校验器会据此判断 |
+| `budget` | 内置默认 | `max_steps` / `max_tool_calls` / `max_seconds` / `max_tokens` / `max_consecutive_failures` / `verify` / `allowed_tools` |
+| `max_turns` | 仅 `single` | 单轮模式的历史迭代上限，`single` 固定 1 轮 |
 
 ```json
 // 入参
-{"prompt": "把这句改成正式语气", "chat_id": 7770001, "topic_id": 12, "mode": "loop", "max_turns": 3}
+{"prompt": "查一下今天的汇率并发到话题 12", "acceptance": "发出消息并核对 message_id", "chat_id": 7770001, "topic_id": 12}
 // 出参
-{"ok": true, "session": "7770001__12", "reply": "……", "turns": 2, "usage": {}}
+{"ok": true, "task_id": "t…", "status": "completed", "reply": "……", "task": {…}}
 ```
 
-没有 `chat_id` 时退化成一次直通，出参是 `turns: 1`、`session: null`。
+任务模式出参带 `task_id` / `status` / `task`；`status` 可能是 `completed` /
+`failed` / `cancelled` / `waiting_user`。没有 `chat_id` 时退化成一次直通，出参是
+`turns: 1`、`session: null`。
 
 #### `send`：主动发送
 
@@ -362,8 +443,9 @@ FFI 边界还有两个兜底码：`panic`（处理器 panic 被 `catch_unwind` �
   "plugin": "fengyegf.agent",
   "version": "0.1.2",
   "gateway": {"service": "fengyegf.llm", "method": "chat", "available": true},
-  "config": {"reply_mode": "rich", "model": "", "history": "full", "compression": true, "merge_window_ms": 600, "allow_bots": false, "session_dir": "data/plugins/fengyegf.agent/sessions", "stream_replies": true, "tool_count": 9, "tool_names": ["fengyegf.agent.chat", "…"], "service_tool_count": 0, "registry": {"count": 0, "capabilities": []}, "tool_denylist": [], "tool_reserved": ["fuyubot.td.functions"]},
+  "config": {"reply_mode": "rich", "model": "", "model_profile": null, "models": {"service": "fengyegf.llm", "method": "models", "openrouter_url": "https://openrouter.ai/api/v1/models", "openrouter_cache": "data/plugins/fengyegf.agent/models/openrouter.json", "refresh_command": "/agent models update"}, "history": "full", "compression": true, "merge_window_ms": 600, "loop": {"turns": "until_converged", "stall_detection": "repeated_tool_result_or_text", "repeat_limit": 6}, "task": {"runtime": "persistent", "control_tool": "fengyegf.agent.control", "task_dir": "data/plugins/fengyegf.agent/tasks", "default_budget": {"max_steps": 32, "max_tool_calls": 96, "max_seconds": 900, "max_tokens": 400000}}, "allow_bots": false, "session_dir": "data/plugins/fengyegf.agent/sessions", "stream_replies": true, "tool_count": 10, "tool_names": ["fengyegf.agent.chat", "…"], "service_tool_count": 0, "registry": {"count": 0, "capabilities": []}, "tool_denylist": [], "tool_reserved": ["fuyubot.td.functions", "fengyegf.agent.run", "fengyegf.agent.chat", "fengyegf.agent.task"]},
   "sessions": 7,
+  "tasks": 0,
   "artifacts": {"count": 0, "bytes": 0}
 }
 ```
@@ -380,6 +462,7 @@ FFI 边界还有两个兜底码：`panic`（处理器 panic 被 `catch_unwind` �
 | `fengyegf.agent.session` | 同服务 `session`；required：`action` | 会话查询 / 管理（`action=compress` 压历史） |
 | `fengyegf.agent.title` | `chat_id` / `topic_id` / `title`（全部必填） | 重命名话题标题，并回写会话落盘标题 |
 | `fengyegf.agent.result` | `artifact`（必填）+ `page` / `offset` / `limit` / `path` / `fields` / `item_offset` / `item_limit` | 读取过长工具结果：翻页或按 JSON 字段过滤 |
+| `fengyegf.agent.task` | `action`（`start` / `list` / `get` / `cancel` / `resume`）+ 目标 / 会话 / 预算 | 持久任务：建立、查看轨迹、取消、恢复 |
 
 工具与服务**共用同一套 JSON 处理函数**：工具是同步返回的（`call_tool_result`），
 服务是同步调用（`call_service`），两者入参 / 出参完全一致，不需要维护两份文档。
@@ -394,28 +477,36 @@ Anthropic 用 `tools[].{name,description,input_schema}`、Responses 用 `tools[]
 responses: `function_call_output`）再问一次，直到它给出文本。
 
 - **常开**：每轮都把宿主的全部工具下发给模型（Agent 的意义就是能动手）；不想给某个工具就把名字写进 `tool_denylist`；
-- **轮数**：内置最多 8 轮。用尽后这一轮**不再下发工具**再问一次，模型没有工具可用，
-  只能把结论写成文本；
+- **任务模式收窄**：持久任务默认屏蔽 `fengyegf.agent.run/chat/session/task/control` 自我递归入口，
+  并可用任务的 `allowed_tools` 再收窄；任务还有步数 / 工具 / 墙钟 / token 预算；
+- **轮数**：不设固定上限，模型可以持续调用工具直到自己给出文本。项目内置
+  `agent::loopwatch` 监控：同一个工具连续 6 次返回相同结果（无论是相同入参，
+  还是换了入参仍然是同一个结果）时，判定为死循环，停止继续执行剩余工具，并在
+  上下文里放入一条监控提示；下一次请求不再下发工具，逼模型基于已有信息收口。
+  普通聊天不按轮数封顶（模型连续复读同一段文本会被自动停止）；持久任务则由
+  `budget.max_steps` / `max_tool_calls` / `max_seconds` / `max_tokens` 硬收口。
 - **屏蔽**：`tool_denylist = []` 默认全发。挡一个写精确名，挡一族写 `前缀*`。
-  注意 `fengyegf.agent.*` 是**本插件自己**的工具，全量下发时模型可以反过来调它
-  （`.run` 还会再跑一轮推理，可能套娃），需要时把它们列进 denylist；
+  `fengyegf.agent.run/chat/task` 已内置屏蔽；其余 `fengyegf.agent.*`（如 `.send`）
+  仍可在普通聊天里被模型调用，需要时用 denylist 收紧；
 - **内置屏蔽**：`fuyubot.td.functions` 这类「给插件作者用的通用 TDLib 大接口」**永远不下发**
-  （见 `agent::RESERVED_TOOLS`）。它的入参 schema 覆盖几百个 TDLib 函数，模型好奇心一上来
-  就会反复试探，一两轮就能把上下文撑爆；它也不是对话能力，`tool_denylist` 只能追加、解不开。
+  （见 `agent::RESERVED_TOOLS`）；`fengyegf.agent.run/chat/task` 也默认不下发给模型，
+  防止普通聊天递归触发另一轮推理 / 任务。`fuyubot.td.functions` 的入参 schema 覆盖几百个
+  TDLib 函数，模型好奇心一上来就会反复试探，一两轮就能把上下文撑爆；`tool_denylist` 只能追加、解不开。
   就算模型幻觉间直接点了它，执行层也会回一条错误文本，不会真的调宿主；
 - **失败也是内容**：工具报错回填成 `{"ok":false,"error":"…"}`，模型能换参数重试，
   不会让整轮请求失败；
-- **长结果**：单次工具结果超过 4000 字时不再整段回填：原文存 artifact（内存、TTL 10 分钟），回第一页 + JSON 形状 + 读取提示；模型可用 `fengyegf.agent.result` 翻页或按字段过滤（见下节）；
-- **历史**：工具往返**不落盘**，只有最终的 user / assistant 文本进会话，历史不被工具消息污染；
+- **长结果**：单次工具结果超过当前模型预算时不再整段回填：原文存 artifact（内存、TTL 10 分钟），回第一页 + JSON 形状 + 读取提示；模型可用 `fengyegf.agent.result` 翻页或按字段过滤（见下节）；
+- **历史**：普通聊天的工具往返**不落盘**，只有最终的 user / assistant 文本进会话，历史不被工具消息污染；
+  任务模式则把工具往返写进 `trace.jsonl`（属于任务轨迹，不混进会话历史）；
 - **流式**：带工具的一轮**不走网关真流式**——流式通道只透传文本增量、看不到工具调用；
   自动退回「同步跑完 + 脚本分块回放」，观感一致，首字延迟变成整轮生成完。
 
 ### 长工具结果：artifact 分页与字段过滤
 
-工具结果超过 4000 字时，不再整段塞给模型，也不直接丢尾巴：
+工具结果超过当前模型预算时，不再整段塞给模型，也不直接丢尾巴：
 
 1. 原文按 artifact id 存进内存（默认 TTL 10 分钟，最多 64 条 / 16 MiB；单条超过 2 MiB 不缓存、退回普通截断）；
-2. 回给模型的是一个信封：第 1 页（3500 字）+ `artifact` + `total_chars` / `page_count` +
+2. 回给模型的是一个信封：第一页（按模型预算，约占单次结果上限的 7/8）+ `artifact` + `total_chars` / `page_count` +
    JSON `shape`（顶层类型、一级键、数组长度与元素键）+ 内部读取工具的提示；
 3. 模型发现内容太长时，只取自己需要的部分：
 
@@ -436,7 +527,8 @@ responses: `function_call_output`）再问一次，直到它给出文本。
 - 路径语法：`a.b`、`items[0]`、`items[*]`（数组元素 / 对象的值）；在数组上省略 `[*]` 也能对每个元素取字段；
 - 过滤结果永远是「值列表」：单路径用 `values`，多路径用 `路径 -> 列表`；`matched` 是总匹配数，
   `next_item_offset` 给出下一批的起点，`item_offset` / `item_limit` 分批读；
-- 翻页按**字符**：`page`（1 起）或 `offset` 二选一，`limit` 上限 3500；
+- 翻页按**字符**：`page`（1 起）或 `offset` 二选一；不传 `limit` 时按 artifact 记录的模型页长，
+  显式 `limit` 最大 3500；
 - 读取工具本身的结果不再触发分页；`tool_denylist` 挡掉 `fengyegf.agent.result`（或 `fengyegf.agent.*`）时，
   agent 退回普通截断，不会留下读不了的 artifact；
 - artifact 只在内存里、id 不可推测（随机令牌）、不落盘；会话历史里仍然只有最终的 user / assistant 文本，
@@ -457,7 +549,8 @@ responses: `function_call_output`）再问一次，直到它给出文本。
 - **其它插件的业务数据**：工具能读到什么，模型就能在对话里复述什么；私聊里说出去，
   或者被写进会话 JSON 落盘，都算已经离开你的掌控。
 
-目前只有内置屏蔽 `fuyubot.td.functions`（原始 TDLib 总入口，schema 巨大、会撑爆上下文）；
+目前内置屏蔽 `fuyubot.td.functions`（原始 TDLib 总入口，schema 巨大、会撑爆上下文）
+以及 `fengyegf.agent.run/chat/task`（防递归入口）；
 **其余高风险接口需要你自己判断并挡掉**：
 
 1. 安装任何插件前，先读它的 README 与 `describe` 输出，确认工具会返回哪些字段；
@@ -499,6 +592,11 @@ worker 里，只在它拦下后处理，不触发推理。
 | `/agent reset` | `clear` | 清空当前会话的历史（连压缩摘要一起清），回复清了几条 |
 | `/agent compress` | `compact` / `summarize` / `压缩` | 把当前会话历史压成摘要（之后每轮自动带上）；没有历史时给提示 |
 | `/agent status` | `state` | 会话 id / 消息数 / 上下文状态 / 模型 / 回复形态 / 网关可用性 / 话题开关 |
+| `/agent models update` | `refresh` / `sync` / `模型 更新` | 重新下载 OpenRouter 模型元数据表并覆盖本地缓存 |
+| `/agent task <目标>` | `run` / `任务` | 建立持久任务并执行：计划 / 工具 / 轨迹 / 校验 / 证据 |
+| `/agent tasks` | `jobs` / `任务列表` | 列出当前 chat 的任务状态 |
+| `/agent resume <id> [回答]` | `continue` / `继续` | 从落盘状态恢复任务；`waiting_user` 时可附用户回答 |
+| `/agent cancel <id>` | `stop` / `取消` | 取消任务；正在执行的步骤结束后收口 |
 
 会话 id 就是落盘文件名主干：`<chat_id>__<topic_id>`，主聊天（无话题）的 topic 记 0，
 例如 `7770001__12`、`7770001__0`。
@@ -662,6 +760,8 @@ cargo build --release -p fuyubot-plugin-agent
 
 - 推理是同步的：一个 `agent-worker` 线程串行处理消息，慢请求会排队；要并发得多开线程 / 分片，
   当前版本刻意不做（先保证会话一致与防环简单可推理）；
+- 任务执行也是同步的：`/agent task` / API `task start` 会占住调用线程；任务状态、轨迹和恢复点
+  已落盘，但还没有后台调度器 / 自动续跑；跨会话并发同样受单 worker 限制；
 - 回放只验管线与请求形状：合成请求号只留档，真实发送、真实身份、真实网关返回都要真账号才验得了；
 - 引用回复的正文得问 TDLib 要：被引用消息已删除 / 回放 / 无权限时只留 `[引用消息 #id]` 标记；
   富消息按块拍平，样式（粗体 / 表格边框）会退化，表格按 ` | ` 拼成一行；
@@ -671,10 +771,12 @@ cargo build --release -p fuyubot-plugin-agent
 - 群里未点名默认丢弃；要「群聊随便聊」得关 `group_require_mention` 并接受模型被闲聊淹没；
 - `/agent` 只认 `/` 前缀（见命令一节）：这是直接解析原始消息的代价，换来命令不经过宿主分发链；
 - 媒体消息只把类型占位（`[photo]` 等）交给模型，不做 OCR / 语音转写——那是别的插件的能力；
-- 工具结果超过 4000 字会转成 artifact：第 1 页回填，后续要模型自己调 `fengyegf.agent.result` 翻页 / 过滤；
+- 工具结果超过当前模型预算会转成 artifact：第 1 页回填，后续要模型自己调 `fengyegf.agent.result` 翻页 / 过滤；
   artifact 只在内存保留 10 分钟、进程重启即清空，超时后读取会报「不存在或已过期」；
 - 读取工具被 `tool_denylist` 挡掉时退回普通截断，长结果的尾巴不可读；单条超过 2 MiB 的结果不缓存；
-- 全量下发工具时模型可以调 `fengyegf.agent.*`（含 `.run`），可能自我递归，需要时用 `tool_denylist` 挡；
+- `fengyegf.agent.run/chat/task` 已内置屏蔽，不会下发给模型；其余 `fengyegf.agent.*`
+  仍可能在普通聊天里被模型调用（例如 `.send` / `.result`），需要时用 `tool_denylist` 收紧；
+- 任务模式的独立校验依赖网关可用；校验器格式异常时按“已提交结果收口”并写 note，不阻断任务；
 - `reply_mode = "rich"` 依赖宿主的富消息 simplify 能力，失败会逐级降级到 markdown / plain；
   真机遇到「占位不换、回复看不见」先切 `markdown` 排除富消息兼容性；
 - 服务消息（话题创建 / 入群 / 置顶等）一律忽略，不推理、不建会话；

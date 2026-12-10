@@ -467,18 +467,17 @@ fn respond(
     let finished = if gateway_stream {
         stream_from_gateway(host, state, message, topic_id, &request)?
     } else {
-        let (text, session_id) = match state.engine.run(
-            &state.store,
-            &request,
-            RunMode::Single,
-            consts::LOOP_MAX_TURNS,
-        ) {
-            Ok(outcome) => (outcome.reply, outcome.session),
-            Err(error) => {
-                host.warn(&format!("agent: 推理失败：{error}"));
-                (failure_text(&error.to_string()), key.file_stem())
-            }
-        };
+        let (text, session_id) =
+            match state
+                .engine
+                .run(&state.store, &request, RunMode::Single, None)
+            {
+                Ok(outcome) => (outcome.reply, outcome.session),
+                Err(error) => {
+                    host.warn(&format!("agent: 推理失败：{error}"));
+                    (failure_text(&error.to_string()), key.file_stem())
+                }
+            };
         // 私有聊天走草稿消息（Thinking 占位 → 分块 → 正式消息），群聊直接发终稿。
         // 两种路径都不引用用户消息——官方演示里没有回复引用。
         stream_reply(host, state, message, topic_id, &text)?;

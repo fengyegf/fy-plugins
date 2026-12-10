@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use crate::core::{AgentError, AgentResult, Config};
 
 use super::completion::{Completion, ProtocolKind, protocol_kind};
+use super::models::{ModelCatalog, ModelUpdate, ResolvedModel};
 
 /// LLM 网关客户端（走共享服务，不自己发 HTTP）。
 pub struct GatewayClient {
@@ -21,6 +22,8 @@ pub struct GatewayClient {
     method: String,
     /// 插件配置里的默认模型；请求没指定时下发，空串 = 交给网关的默认值。
     model: String,
+    /// 上游模型列表与元数据（带 TTL 缓存）。
+    models: ModelCatalog,
 }
 
 impl GatewayClient {
@@ -28,9 +31,10 @@ impl GatewayClient {
     pub fn new(host: HostApi, config: &Config) -> Self {
         Self {
             host,
-            service: crate::core::consts::GATEWAY_SERVICE.to_owned(),
+            service: crate::GATEWAY_SERVICE.to_owned(),
             method: config.gateway_method.clone(),
             model: config.model.clone(),
+            models: ModelCatalog::new(config.models_cache_path()),
         }
     }
 
@@ -42,6 +46,21 @@ impl GatewayClient {
     /// 网关方法名（`chat` / `messages` / `responses`，日志与 describe 用）。
     pub fn method(&self) -> &str {
         &self.method
+    }
+
+    /// 解析本次请求使用的模型 + 元数据 + 预算。
+    pub fn resolve_model(&self, requested: Option<&str>) -> ResolvedModel {
+        self.models.resolve(&self.host, requested, &self.model)
+    }
+
+    /// 只读缓存（describe / status 用，不发网络请求）。
+    pub fn cached_model(&self, requested: Option<&str>) -> Option<ResolvedModel> {
+        self.models.resolve_cached(requested, &self.model)
+    }
+
+    /// 手动刷新 OpenRouter 模型表。
+    pub fn refresh_model_table(&self) -> Result<ModelUpdate, String> {
+        self.models.refresh_openrouter(&self.host)
     }
 
     /// 网关服务当前是否在场。
@@ -209,7 +228,7 @@ impl GatewayClient {
     /// body 形状按 `gateway_method` 变（见 `build_body`）；model 优先级：
     /// 入参 → 配置 `model` → 不下发（网关有默认模型）。
     /// `tools` 是**已经按协议渲染好**的工具定义（见 `agent::tools`），`None` 表示
-    /// 这一轮不带工具（工具轮次耗尽时用）。
+    /// 这一轮不带工具（停滞监控判定死循环时用）。
     pub fn chat(
         &self,
         messages: Vec<Value>,

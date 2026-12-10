@@ -59,6 +59,6 @@ pub fn handle(state: &PluginState, input: &Value) -> AgentResult<Value> {
     let request = args.request(key, prompt);
     let outcome = state
         .engine
-        .run(&state.store, &request, RunMode::Single, 1)?;
+        .run(&state.store, &request, RunMode::Single, None)?;
     Ok(turn_value(outcome, false))
 }

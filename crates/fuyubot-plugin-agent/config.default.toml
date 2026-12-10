@@ -5,8 +5,11 @@
 #   · 会话历史默认全部带上，没有「每次带几条」这种旋钮；
 #   · 上下文太长用 /agent compress：让模型把历史压成摘要，之后继续聊；
 #   · 同一会话 600ms 内的连发消息自动合并成一次请求，只回答最后一条；
-#   · 超过 4000 字的工具结果自动分页：模型可按页翻阅，或按 JSON 字段只取需要的部分；
-#   · 流式、超时、工具轮数、截断长度等都是内置常量，调不了也不用调。
+#   · 工具结果超过当前模型预算时自动分页：模型可按页翻阅，或按 JSON 字段只取需要的部分；
+#   · 模型元数据从网关 /models 自动读取（上下文窗口 / 输出上限），不再写死模型预算；
+#   · 元数据不全时用 OpenRouter 模型表补齐；首次使用自动下载，之后 /agent models update 手动刷新；
+#   · 流式、超时、Telegram 长度等平台边界是内置常量，调不了也不用调；
+#   · 普通聊天由模型自己收敛；任务模式有步数 / 工具 / 墙钟 / token 预算，完成由运行时校验。
 #
 # 硬依赖：fengyegf.llm（网关）。没装 llm 插件时本插件停在 Pending。
 
@@ -15,7 +18,7 @@ enabled = true
 
 # 走网关的哪个方法：chat（OpenAI Chat Completions）/ messages（Anthropic）/ responses。
 gateway_method = "chat"
-# 空 = 用网关配置里的 default_model。
+# 空 = 用网关配置里的 default_model；agent 会通过网关 /models 解析该模型的元数据与预算。
 model = ""
 # 系统提示词。留空则不注入 system 消息。
 system_prompt = "你是运行在 Telegram 里的 AI Agent。回答简洁、可执行；需要排版时用 Markdown。"
@@ -51,3 +54,10 @@ session_dir = ""
 # 会话自动清理：超过这个天数没有活动的会话会被删除（插件启动时 + 每小时检查一次）。
 # 0 = 永久保留，不再自动删除（也不再按数量修剪）。
 session_ttl_days = 7
+
+# 持久任务落盘目录；空 = data/plugins/fengyegf.agent/tasks。
+# 每个任务一个目录：task.json（状态 / 计划 / 预算 / 证据）+ trace.jsonl（执行轨迹）。
+task_dir = ""
+
+# 终态任务保留天数；0 = 永久保留。
+task_ttl_days = 30

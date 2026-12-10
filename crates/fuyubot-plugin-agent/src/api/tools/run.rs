@@ -1,9 +1,10 @@
-//! `fengyegf.agent.run`：跑 Agent 循环（mode=single 只跑一轮，loop 多轮迭代）。
+//! `fengyegf.agent.run`：单轮对话或持久任务（默认 task）。
 
 use serde_json::{Value, json};
 
 use crate::PluginState;
-use crate::core::{AgentError, AgentResult, RunMode, consts};
+use crate::agent::{TaskBudget, TaskRequest};
+use crate::core::{AgentError, AgentResult, RunMode};
 
 use super::{TurnArgs, direct_messages, parse_args, turn_value};
 
@@ -11,8 +12,8 @@ use super::{TurnArgs, direct_messages, parse_args, turn_value};
 pub const NAME: &str = "fengyegf.agent.run";
 
 /// 工具说明（注册到宿主工具表）。
-pub const DESCRIPTION: &str =
-    "跑 Agent 循环：mode=loop 时最多 max_turns 轮（默认 3 轮），mode=single 只跑一轮。";
+pub const DESCRIPTION: &str = "真 Agent：默认 mode=task，建立持久任务，按计划执行工具、\
+     运行时校验完成并写轨迹；mode=single 只跑一轮普通对话。loop / agent 是 task 的兼容别名。";
 
 /// 入参 schema。
 pub fn schema() -> Value {
@@ -26,8 +27,10 @@ pub fn schema() -> Value {
             "system": { "type": "string" },
             "model": { "type": "string" },
             "max_tokens": { "type": "integer" },
-            "mode": { "type": "string", "enum": ["single", "loop"] },
-            "max_turns": { "type": "integer" }
+            "acceptance": { "type": "string" },
+            "mode": { "type": "string", "enum": ["single", "task", "loop", "agent"] },
+            "max_turns": { "type": "integer" },
+            "budget": { "type": "object" }
         },
         "required": ["prompt"],
         "additionalProperties": false
@@ -44,9 +47,11 @@ pub fn handle(state: &PluginState, input: &Value) -> AgentResult<Value> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        None => RunMode::Loop,
+        None => RunMode::Agent,
         Some(text) => RunMode::parse(text).ok_or_else(|| {
-            AgentError::BadRequest(format!("未知 mode：{text}（只认 single / loop）"))
+            AgentError::BadRequest(format!(
+                "未知 mode：{text}（只认 single / task / loop / agent）"
+            ))
         })?,
     };
 
@@ -65,12 +70,39 @@ pub fn handle(state: &PluginState, input: &Value) -> AgentResult<Value> {
         }));
     };
 
-    let max_turns = match args.max_turns {
-        Some(turns) => turns.max(1),
-        None if mode == RunMode::Loop => consts::LOOP_MAX_TURNS,
-        None => 1,
+    if mode == RunMode::Single {
+        let max_turns = args.max_turns.map(|turns| turns.max(1));
+        let request = args.request(key, prompt);
+        let outcome = state.engine.run(&state.store, &request, mode, max_turns)?;
+        return Ok(turn_value(outcome, true));
+    }
+
+    let mut budget = TaskBudget::default();
+    budget.merge_json(args.budget.as_ref());
+    let request = TaskRequest {
+        key,
+        session_id: super::clean(args.session.as_deref()),
+        goal: prompt.to_owned(),
+        acceptance: super::clean(args.acceptance.as_deref()).unwrap_or_default(),
+        origin_message_id: None,
+        system_prompt: super::clean(args.system.as_deref()),
+        model: super::clean(args.model.as_deref()),
+        max_tokens: args.max_tokens,
+        budget,
+        resume: None,
+        user_input: None,
     };
-    let request = args.request(key, prompt);
-    let outcome = state.engine.run(&state.store, &request, mode, max_turns)?;
-    Ok(turn_value(outcome, true))
+    let outcome = state.engine.run_task(&state.store, request)?;
+    let mut task = serde_json::to_value(&outcome.task)
+        .map_err(|error| AgentError::Store(format!("序列化任务失败：{error}")))?;
+    task["reply"] = json!(outcome.reply);
+    task["stop_reason"] = json!(outcome.stop_reason);
+    Ok(json!({
+        "ok": true,
+        "task_id": outcome.task.id,
+        "status": outcome.task.status,
+        "reply": outcome.reply,
+        "stop_reason": outcome.stop_reason,
+        "task": task,
+    }))
 }

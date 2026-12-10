@@ -15,3 +15,5 @@ fuyubot-plugin-api.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+# OpenRouter 模型表的首次下载 / 手动刷新；阻塞式，在 worker / 命令线程里跑。
+ureq.workspace = true

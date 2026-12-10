@@ -27,6 +27,7 @@ max_retries = 2
 chat_completions_path = "/chat/completions"
 responses_path = "/responses"
 messages_path = "/messages"
+# OpenAI 风格 GET /models；DeepSeek 会同时返回模型元数据。
 models_path = "/models"
 
 # 插件层默认值（工具/服务在请求没带 model、max_tokens 时使用）。

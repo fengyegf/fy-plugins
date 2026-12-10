@@ -32,7 +32,6 @@ use serde_json::{Value, json};
 use super::artifact::{ArtifactStore, envelope};
 use super::completion::ProtocolKind;
 use crate::agent::registry::Registry;
-use crate::core::consts;
 
 use std::sync::Arc;
 
@@ -66,7 +65,14 @@ enum Channel {
 /// 一两轮就能把上下文撑爆。它属于框架提供给「别的插件」的能力，不是对话能力，
 /// 所以这里**内置屏蔽**：无论配置怎么写都不会下发给模型，tool_denylist 只能
 /// 在此基础上继续追加。
-pub const RESERVED_TOOLS: &[&str] = &["fuyubot.td.functions"];
+pub const RESERVED_TOOLS: &[&str] = &[
+    "fuyubot.td.functions",
+    // 本插件自己的入口：模型在普通聊天里调用会递归触发另一轮推理 / 任务，默认只给
+    // 宿主与其它插件通过工具 / 服务使用，不下发给模型。
+    "fengyegf.agent.run",
+    "fengyegf.agent.chat",
+    "fengyegf.agent.task",
+];
 
 /// 是否属于内置屏蔽（去空白、大小写不敏感，防止宿主注册时大小写漂移）。
 pub fn is_reserved(name: &str) -> bool {
@@ -81,6 +87,7 @@ pub struct ToolCatalog {
     host: HostApi,
     specs: Vec<ToolSpec>,
     max_result_chars: usize,
+    page_chars: usize,
     /// 长结果缓存（分页 / 字段过滤的数据源）。
     artifacts: Arc<ArtifactStore>,
     /// 读取工具是否在本次下发的清单里；被 denylist 屏蔽时退回普通截断。
@@ -94,11 +101,12 @@ pub struct ToolCatalog {
 impl ToolCatalog {
     /// 现查宿主工具表，并把注册表里的能力并进来。
     ///
-    /// denylist 支持精确名与「前缀*」；max_result_chars 至少按 200 生效。
+    /// denylist 支持精确名与「前缀*」；max_result_chars / page_chars 至少按 200 生效。
     pub fn load(
         host: &HostApi,
         denylist: &[String],
         max_result_chars: usize,
+        page_chars: usize,
         use_registry: bool,
         fallback_to_tool: bool,
         registry: &Registry,
@@ -117,6 +125,7 @@ impl ToolCatalog {
             host: *host,
             specs,
             max_result_chars: max_result_chars.max(200),
+            page_chars: page_chars.max(200),
             artifacts,
             has_reader,
             service_count,
@@ -142,6 +151,27 @@ impl ToolCatalog {
     /// 走服务通道（已注册能力）的数量。
     pub fn service_count(&self) -> usize {
         self.service_count
+    }
+
+    /// 按任务级 allowlist 收窄本轮工具；空 allowlist 保持原样。
+    ///
+    /// 精确名或 `前缀*`，与 denylist 同一套匹配规则。收窄后重新计算读取工具 /
+    /// 服务通道统计，避免 describe / 诊断看到过期数字。
+    pub fn retain_allowed(mut self, allowlist: &[String]) -> Self {
+        if allowlist.is_empty() {
+            return self;
+        }
+        self.specs.retain(|spec| allowed(&spec.name, allowlist));
+        self.has_reader = self
+            .specs
+            .iter()
+            .any(|spec| spec.name == super::RESULT_TOOL);
+        self.service_count = self
+            .specs
+            .iter()
+            .filter(|spec| matches!(spec.channel, Channel::Service { .. }))
+            .count();
+        self
     }
 
     /// 协议原生的工具定义；目录为空返回 None（不下发空数组）。
@@ -198,8 +228,8 @@ impl ToolCatalog {
     /// 避免留下一个「有 id 但读不了」的 artifact。
     fn finish(&self, name: &str, output: String) -> String {
         if name == super::RESULT_TOOL {
-            // 读取工具自己已经按页 / 值限长（逻辑内容 3500 字）；JSON 转义可能让最终
-            // 字符串略超 4000，这里不再截断，否则会把合法 JSON 切成半截。
+            // 读取工具自己已经按页 / 值限长；JSON 转义可能让最终字符串略超预算，
+            // 这里不再截断，否则会把合法 JSON 切成半截。
             return output;
         }
         let chars = output.chars().count();
@@ -207,11 +237,11 @@ impl ToolCatalog {
             return output;
         }
         if self.has_reader {
-            if let Some(id) = self.artifacts.put(&output) {
+            if let Some(id) = self.artifacts.put(&output, self.page_chars) {
                 self.host.info(&format!(
                     "agent: 工具 {name} 结果 {chars} 字符，已分页为 {id}"
                 ));
-                return envelope(name, &id, &output, consts::TOOL_RESULT_PAGE_CHARS);
+                return envelope(name, &id, &output, self.page_chars);
             }
             self.host.warn(&format!(
                 "agent: 工具 {name} 结果过大（{chars} 字符），未能缓存，退回截断"
@@ -326,6 +356,20 @@ fn parse_specs(raw: &str, denylist: &[String]) -> Vec<ToolSpec> {
 /// 是否被 denylist 挡住：精确名，或以「*」结尾的前缀。
 fn blocked(name: &str, denylist: &[String]) -> bool {
     denylist.iter().any(|rule| {
+        let rule = rule.trim();
+        if rule.is_empty() {
+            return false;
+        }
+        match rule.strip_suffix('*') {
+            Some(prefix) => !prefix.is_empty() && name.starts_with(prefix),
+            None => name == rule,
+        }
+    })
+}
+
+/// 是否在 allowlist 里；空 allowlist 视为全部允许。
+fn allowed(name: &str, allowlist: &[String]) -> bool {
+    allowlist.iter().any(|rule| {
         let rule = rule.trim();
         if rule.is_empty() {
             return false;
