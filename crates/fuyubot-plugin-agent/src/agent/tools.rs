@@ -102,6 +102,7 @@ impl ToolCatalog {
     /// 现查宿主工具表，并把注册表里的能力并进来。
     ///
     /// denylist 支持精确名与「前缀*」；max_result_chars / page_chars 至少按 200 生效。
+    #[allow(clippy::too_many_arguments)]
     pub fn load(
         host: &HostApi,
         denylist: &[String],

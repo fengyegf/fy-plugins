@@ -42,9 +42,10 @@ pub const TRACE_TEXT_MAX_CHARS: usize = 4_000;
 static TASK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// 任务状态机。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
+    #[default]
     Pending,
     Running,
     WaitingUser,
@@ -53,12 +54,6 @@ pub enum TaskStatus {
     Failed,
     Cancelled,
     Blocked,
-}
-
-impl Default for TaskStatus {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 impl TaskStatus {
@@ -86,20 +81,15 @@ impl TaskStatus {
 }
 
 /// 计划步骤状态。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum StepStatus {
+    #[default]
     Pending,
     InProgress,
     Done,
     Failed,
     Skipped,
-}
-
-impl Default for StepStatus {
-    fn default() -> Self {
-        Self::Pending
-    }
 }
 
 impl StepStatus {
@@ -650,7 +640,7 @@ impl TaskStore {
                 task.chat_id == chat_id && task.topic_id == topic_id && !task.status.is_terminal()
             })
             .collect::<Vec<_>>();
-        tasks.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
         Ok(tasks.into_iter().next())
     }
 
@@ -1236,8 +1226,10 @@ mod tests {
             std::process::id(),
             unix_millis()
         ));
-        let mut config = Config::default();
-        config.task_dir = dir.display().to_string();
+        let config = Config {
+            task_dir: dir.display().to_string(),
+            ..Config::default()
+        };
         let store = TaskStore::open(&config).unwrap();
         let task = store
             .create(NewTask {

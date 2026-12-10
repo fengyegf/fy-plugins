@@ -1296,10 +1296,10 @@ impl AgentEngine {
             let mut completion =
                 self.chat_with_retry(messages.clone(), model, max_tokens, temperature, tools)?;
             if completion.tool_calls.is_empty() {
-                if let Some(reason) = &stop_reason {
-                    if completion.content.trim().is_empty() {
-                        completion.content = stop_fallback(reason);
-                    }
+                if let Some(reason) = &stop_reason
+                    && completion.content.trim().is_empty()
+                {
+                    completion.content = stop_fallback(reason);
                 }
                 return Ok((completion, used, stop_reason));
             }
@@ -2188,10 +2188,12 @@ mod task_runtime_tests {
             std::process::id(),
             crate::unix_now()
         ));
-        let mut config = Config::default();
-        config.session_dir = dir.join("sessions").display().to_string();
-        config.task_dir = dir.join("tasks").display().to_string();
-        config.model = "fake".to_owned();
+        let config = Config {
+            session_dir: dir.join("sessions").display().to_string(),
+            task_dir: dir.join("tasks").display().to_string(),
+            model: "fake".to_owned(),
+            ..Config::default()
+        };
         std::fs::create_dir_all(dir.join("models")).unwrap();
         std::fs::write(
             config.models_cache_path(),
@@ -2317,10 +2319,12 @@ mod task_runtime_tests {
             std::process::id(),
             crate::unix_now()
         ));
-        let mut config = Config::default();
-        config.session_dir = dir.join("sessions").display().to_string();
-        config.task_dir = dir.join("tasks").display().to_string();
-        config.model = "fake".to_owned();
+        let config = Config {
+            session_dir: dir.join("sessions").display().to_string(),
+            task_dir: dir.join("tasks").display().to_string(),
+            model: "fake".to_owned(),
+            ..Config::default()
+        };
         std::fs::create_dir_all(dir.join("models")).unwrap();
         std::fs::write(
             config.models_cache_path(),
