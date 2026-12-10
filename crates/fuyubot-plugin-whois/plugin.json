@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "fengyegf.whois",
   "name": "Whois",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "kind": "native",
   "entry": "bin/whois.dll",
   "abi": 6,

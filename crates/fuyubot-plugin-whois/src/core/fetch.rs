@@ -6,12 +6,14 @@
 //!
 //! ```json
 //! // 成功
-//! {"status":1,"data":{"is_available":0,"domain":"example.com", ...,"raw":"..."}}
+//! {"code":0,"msg":"success","data":{"is_available":0,"domain":"example.com", ...,"raw":"..."}}
 //! // 失败
-//! {"status":0,"error":"域名不合法","req_id":"..."}
+//! {"code":1000,"msg":"域名不合法","request_id":"..."}
 //! ```
 //!
-//! `status != 1` 统一归为 [`Error::Api`]，把接口给的中文原因原样带回命令层展示。
+//! 旧版接口用 `status: 1` / `status: 0` 表示成败，新版改成 `code: 0` 表示成功；
+//! 这里两种信封都认。失败统一归为 [`Error::Api`]，把接口给的中文原因原样带回
+//! 命令层展示。
 
 use std::io::Read;
 use std::time::Duration;
@@ -27,7 +29,7 @@ const MAX_BODY: u64 = 1024 * 1024;
 /// 查询失败的原因。
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// 接口明确返回业务错误（`status != 1`），例如「域名不合法」。
+    /// 接口明确返回业务错误（`code != 0` / 旧版 `status != 1`），例如「域名不合法」。
     #[error("{0}")]
     Api(String),
     /// HTTP 状态码非 2xx。
@@ -62,7 +64,7 @@ pub fn query_whois(config: &Config, domain: &str) -> Result<WhoisQuery, Error> {
 pub fn query_ip(config: &Config, domain: &str) -> Option<IpInfo> {
     let url = endpoint(&config.ip_api_url, domain, false);
     let payload = get_json(&url, config.timeout).ok()?;
-    if integer(payload.get("status")) != 1 {
+    if !api_success(&payload) {
         return None;
     }
     IpInfo::from_api(payload.get("data")?)
@@ -70,12 +72,8 @@ pub fn query_ip(config: &Config, domain: &str) -> Option<IpInfo> {
 
 /// 把接口信封解析成结果；独立出来是为了能离线单测。
 fn classify(payload: &Value) -> Result<WhoisQuery, Error> {
-    if integer(payload.get("status")) != 1 {
-        let reason = payload
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("接口返回异常");
-        return Err(Error::Api(reason.to_owned()));
+    if !api_success(payload) {
+        return Err(Error::Api(error_reason(payload).to_owned()));
     }
     let data = payload
         .get("data")
@@ -87,6 +85,26 @@ fn classify(payload: &Value) -> Result<WhoisQuery, Error> {
     } else {
         WhoisQuery::Registered(Box::new(whois))
     })
+}
+
+/// 判断接口信封是否成功：新版看 `code == 0`，旧版看 `status == 1`。
+fn api_success(payload: &Value) -> bool {
+    if payload.get("code").is_some() {
+        integer(payload.get("code")) == 0
+    } else {
+        integer(payload.get("status")) == 1
+    }
+}
+
+/// 取失败原因：新版是 `msg`，旧版是 `error`。
+fn error_reason(payload: &Value) -> &str {
+    payload
+        .get("msg")
+        .or_else(|| payload.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && !text.eq_ignore_ascii_case("success"))
+        .unwrap_or("接口返回异常")
 }
 
 /// 发一次 GET 并解析 JSON。
@@ -155,4 +173,69 @@ fn integer(value: Option<&Value>) -> i64 {
         .as_i64()
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn registered_payload() -> Value {
+        json!({
+            "code": 0,
+            "msg": "success",
+            "data": {
+                "is_available": 0,
+                "domain": "example.com",
+                "domain_suffix": "com",
+                "info": { "domain": "example.com" }
+            }
+        })
+    }
+
+    #[test]
+    fn classify_accepts_new_success_envelope() {
+        let query = classify(&registered_payload()).expect("new success envelope");
+        match query {
+            WhoisQuery::Registered(whois) => assert_eq!(whois.domain, "example.com"),
+            WhoisQuery::Available => panic!("expected registered domain"),
+        }
+    }
+
+    #[test]
+    fn classify_accepts_legacy_success_envelope() {
+        let payload = json!({
+            "status": 1,
+            "data": {
+                "is_available": 0,
+                "domain": "example.com",
+                "domain_suffix": "com",
+                "info": { "domain": "example.com" }
+            }
+        });
+        assert!(classify(&payload).is_ok());
+    }
+
+    #[test]
+    fn classify_uses_new_error_message() {
+        let payload = json!({ "code": 1000, "msg": "域名不合法" });
+        match classify(&payload) {
+            Err(Error::Api(reason)) => assert_eq!(reason, "域名不合法"),
+            other => panic!("expected Api error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn classify_treats_available_domain_as_available() {
+        let payload = json!({
+            "code": 0,
+            "msg": "success",
+            "data": {
+                "is_available": 1,
+                "domain": "not-registered.com",
+                "info": {}
+            }
+        });
+        assert!(matches!(classify(&payload), Ok(WhoisQuery::Available)));
+    }
 }
