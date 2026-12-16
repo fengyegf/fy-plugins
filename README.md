@@ -2,7 +2,7 @@
 
 ## 项目介绍
 
-fy-plugins 是一个 Cargo workspace，包含 10 个可独立构建、独立发布、独立加载的 FuyuBot 原生插件，
+fy-plugins 是一个 Cargo workspace，包含 11 个可独立构建、独立发布、独立加载的 FuyuBot 原生插件，
 全部用 Rust 编写（一个插件 = 一个 cdylib）。插件通过 FuyuBot 宿主的 Native ABI v6 导出符号与
 宿主通信，卡片类插件的界面统一交给宿主上的 `fuyubot.html2img` 服务渲染，插件自身不带渲染引擎。
 
@@ -53,6 +53,7 @@ plugins/<id>/
 | 插件 id | 名称 | 版本 | 平台 | 依赖 | 说明 |
 | --- | --- | --- | --- | --- | --- |
 | [`fengyegf.whois`](crates/fuyubot-plugin-whois/README.md) | Whois | 0.1.6 | 全平台 | html2img（硬） | 查询域名注册信息与 IP 归属，渲染成信息卡片 |
+| [`fengyegf.gomoku`](crates/fuyubot-plugin-gomoku/README.md) | 五子棋 | 0.1.0 | 全平台 | — | 私聊五子棋：可点击富文本表格棋盘、AI 对弈、可展开棋谱与原生按钮 |
 | [`fengyegf.musiccard`](crates/fuyubot-plugin-musiccard/README.md) | MusicCard | 0.1.6 | 全平台 | html2img（硬） | 生成网易云音乐卡片 |
 | [`fengyegf.epic`](crates/fuyubot-plugin-epic/README.md) | Epic | 0.1.6 | 全平台 | html2img（硬） | 生成 Epic 免费游戏卡片 |
 | [`fengyegf.kfc`](crates/fuyubot-plugin-kfc/README.md) | KFC | 0.1.7 | 全平台 | html2img（硬） | 抓一句肯德基疯话，渲染成推特卡片 |

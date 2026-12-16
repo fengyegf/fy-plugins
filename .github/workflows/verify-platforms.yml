@@ -20,6 +20,8 @@ jobs:
         include:
           - { plugin: whois, platform: linux-x86_64, os: ubuntu-latest }
           - { plugin: whois, platform: macos-aarch64, os: macos-15 }
+          - { plugin: gomoku, platform: linux-x86_64, os: ubuntu-latest }
+          - { plugin: gomoku, platform: macos-aarch64, os: macos-15 }
           - { plugin: musiccard, platform: linux-x86_64, os: ubuntu-latest }
           - { plugin: musiccard, platform: macos-aarch64, os: macos-15 }
           - { plugin: epic, platform: linux-x86_64, os: ubuntu-latest }

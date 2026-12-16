@@ -38,6 +38,7 @@ stage fengyegf.musiccard musiccard musiccard.dll bin/musiccard.dll
 stage fengyegf.system    system    system.dll    bin/system.dll
 stage fengyegf.trending  trending  trending.dll  bin/trending.dll
 stage fengyegf.whois     whois     whois.dll     bin/whois.dll
+stage fengyegf.gomoku    gomoku    gomoku.dll    bin/gomoku.dll
 stage fengyegf.llm       llm       llm.dll       bin/llm.dll
 stage fengyegf.agent     agent     agent.dll     bin/agent.dll
 

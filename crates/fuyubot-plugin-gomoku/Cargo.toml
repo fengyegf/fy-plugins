@@ -1,0 +1,19 @@
+# gomoku：私聊五子棋插件（富文本表格棋盘 + AI 对弈）。
+#
+# 同时产出 cdylib（宿主加载）与 rlib（单元测试可直接使用内部模块）。
+[package]
+name = "fuyubot-plugin-gomoku"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "在 Telegram 私聊中用富文本表格下五子棋"
+
+[lib]
+name = "gomoku"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fuyubot-plugin-api.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64 = "0.22"

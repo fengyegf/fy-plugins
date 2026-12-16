@@ -428,6 +428,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuyubot-plugin-gomoku"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "fuyubot-plugin-api",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fuyubot-plugin-kfc"
 version = "0.1.7"
 dependencies = [
