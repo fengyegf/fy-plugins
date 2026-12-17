@@ -106,11 +106,11 @@ fn board_table(game: &Game) -> Value {
     }
     rows.push(Value::Array(header));
 
-    for row in 0..SIZE {
+    for (row, board_row) in game.board.iter().enumerate() {
         let mut cells = Vec::with_capacity(SIZE + 1);
         cells.push(table_label_cell(&(SIZE - row).to_string()));
-        for col in 0..SIZE {
-            let symbol = match game.board[row][col] {
+        for (col, &stone) in board_row.iter().enumerate() {
+            let symbol = match stone {
                 BLACK => "\u{00A0}⚫\u{00A0}",
                 WHITE => "\u{00A0}⚪\u{00A0}",
                 _ => "\u{00A0}＋\u{00A0}",
