@@ -1,8 +1,8 @@
 # 五子棋（`fengyegf.gomoku`）
 
-在 Telegram 私聊里与 AI 下五子棋。棋盘直接使用 Telegram Rich Message 的
-`inputPageBlockTable` 表格，每个棋格都是可点击的 `richTextButton`；状态用引用块、
-棋谱用可展开引用，操作按钮使用 `inputPageBlockButtonRow` 原生回调按钮。
+在 Telegram 私聊里与 AI 下 10×10 五子棋。棋盘直接使用 Telegram Rich Message 的
+`inputPageBlockTable` 表格，灰白棋格交替；每个棋格都是可点击的 `richTextButton`，
+状态用引用块、棋谱用可展开引用，操作按钮使用 `inputPageBlockButtonRow` 原生回调按钮。
 
 ## 使用
 
@@ -25,7 +25,7 @@
 
 ## 架构
 
-- `src/game.rs`：15×15 棋盘、五子连珠判定、悔棋、认输和启发式 AI。
+- `src/game.rs`：10×10 棋盘、五子连珠判定、悔棋、认输和启发式 AI。
 - `src/render.rs`：TDLib 富消息 JSON 渲染（表格棋格回调按钮、引用块、可展开棋谱、操作按钮行）。
 - `src/transport.rs`：命令回复、富消息编辑、callback 应答与 simplify 信封解析。
 - `src/worker.rs`：私聊过滤、消息/回调路由与单局状态机。

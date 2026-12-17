@@ -66,11 +66,7 @@ pub fn status_text(game: &Game) -> String {
 }
 
 pub fn decode_callback_action(data: &str) -> Option<CallbackAction> {
-    let bytes = STANDARD
-        .decode(data)
-        .or_else(|_| STANDARD_NO_PAD.decode(data))
-        .ok()?;
-    let text = String::from_utf8(bytes).ok()?;
+    let text = String::from_utf8(decode_callback_bytes(data)?).ok()?;
     let action = text.strip_prefix("gomoku:")?;
     match action {
         ACTION_NEW => Some(CallbackAction::New),
@@ -78,6 +74,17 @@ pub fn decode_callback_action(data: &str) -> Option<CallbackAction> {
         ACTION_RESIGN => Some(CallbackAction::Resign),
         _ => parse_place(action),
     }
+}
+
+pub fn callback_belongs_to_gomoku(data: &str) -> bool {
+    decode_callback_bytes(data).is_some_and(|bytes| bytes.starts_with(b"gomoku:"))
+}
+
+fn decode_callback_bytes(data: &str) -> Option<Vec<u8>> {
+    STANDARD
+        .decode(data)
+        .or_else(|_| STANDARD_NO_PAD.decode(data))
+        .ok()
 }
 
 fn parse_place(action: &str) -> Option<CallbackAction> {
@@ -93,22 +100,22 @@ fn parse_place(action: &str) -> Option<CallbackAction> {
 fn board_table(game: &Game) -> Value {
     let mut rows = Vec::with_capacity(SIZE + 1);
     let mut header = Vec::with_capacity(SIZE + 1);
-    header.push(table_cell(" ", true));
+    header.push(table_label_cell(" "));
     for col in 0..SIZE {
-        header.push(table_cell(&((b'a' + col as u8) as char).to_string(), true));
+        header.push(table_label_cell(&((b'a' + col as u8) as char).to_string()));
     }
     rows.push(Value::Array(header));
 
     for row in 0..SIZE {
         let mut cells = Vec::with_capacity(SIZE + 1);
-        cells.push(table_cell(&(SIZE - row).to_string(), true));
+        cells.push(table_label_cell(&(SIZE - row).to_string()));
         for col in 0..SIZE {
             let symbol = match game.board[row][col] {
                 BLACK => "\u{00A0}⚫\u{00A0}",
                 WHITE => "\u{00A0}⚪\u{00A0}",
-                _ => "\u{00A0}\u{2800}\u{00A0}",
+                _ => "\u{00A0}＋\u{00A0}",
             };
-            cells.push(table_button_cell(symbol, row, col));
+            cells.push(table_button_cell(symbol, row, col, (row + col) % 2 == 1));
         }
         rows.push(Value::Array(cells));
     }
@@ -118,12 +125,12 @@ fn board_table(game: &Game) -> Value {
         "caption": plain(""),
         "cells": rows,
         "is_bordered": false,
-        "is_striped": true,
+        "is_striped": false,
         "is_compact": true,
     })
 }
 
-fn table_button_cell(symbol: &str, row: usize, col: usize) -> Value {
+fn table_button_cell(symbol: &str, row: usize, col: usize, is_header: bool) -> Value {
     let data = STANDARD.encode(format!("gomoku:place:{row}:{col}"));
     json!({
         "@type": "pageBlockTableCell",
@@ -139,7 +146,7 @@ fn table_button_cell(symbol: &str, row: usize, col: usize) -> Value {
                 },
             },
         },
-        "is_header": false,
+        "is_header": is_header,
         "colspan": 1,
         "rowspan": 1,
         "align": { "@type": "pageBlockHorizontalAlignmentCenter" },
@@ -147,11 +154,11 @@ fn table_button_cell(symbol: &str, row: usize, col: usize) -> Value {
     })
 }
 
-fn table_cell(text: &str, is_header: bool) -> Value {
+fn table_label_cell(text: &str) -> Value {
     json!({
         "@type": "pageBlockTableCell",
         "text": plain(text),
-        "is_header": is_header,
+        "is_header": false,
         "colspan": 1,
         "rowspan": 1,
         "align": { "@type": "pageBlockHorizontalAlignmentCenter" },
@@ -240,7 +247,7 @@ mod tests {
     #[test]
     fn rendered_content_uses_tdlb_rich_table_and_buttons() {
         let mut game = Game::new();
-        game.place_human(7, 7).unwrap();
+        game.place_human(4, 4).unwrap();
         let content = rich_content(&game);
 
         assert_eq!(content["@type"], "inputMessageRichMessage");
@@ -251,25 +258,28 @@ mod tests {
         let blocks = content["message"]["source"]["blocks"].as_array().unwrap();
         assert_eq!(blocks[0]["@type"], "inputPageBlockTable");
         let rows = blocks[0]["cells"].as_array().unwrap();
-        assert_eq!(rows.len(), 16);
-        assert!(rows.iter().all(|row| row.as_array().unwrap().len() == 16));
-        assert_eq!(rows[0][0]["is_header"], true);
-        assert_eq!(rows[0][15]["text"]["text"], "o");
-        assert_eq!(rows[15][0]["text"]["text"], "1");
+        assert_eq!(rows.len(), 11);
+        assert!(rows.iter().all(|row| row.as_array().unwrap().len() == 11));
+        assert_eq!(blocks[0]["is_striped"], false);
+        assert_eq!(rows[0][0]["is_header"], false);
+        assert_eq!(rows[0][10]["text"]["text"], "j");
+        assert_eq!(rows[10][0]["text"]["text"], "1");
+        assert_eq!(rows[1][1]["is_header"], false);
+        assert_eq!(rows[1][2]["is_header"], true);
         for row in rows.iter().skip(1) {
             for cell in row.as_array().unwrap().iter().skip(1) {
                 assert_eq!(cell["text"]["@type"], "richTextButton");
             }
         }
-        assert_eq!(rows[8][8]["text"]["@type"], "richTextButton");
+        assert_eq!(rows[5][5]["text"]["@type"], "richTextButton");
         assert!(
-            rows[8][8]["text"]["button"]["text"]["text"]
+            rows[5][5]["text"]["button"]["text"]["text"]
                 .as_str()
                 .unwrap()
                 .contains('⚫')
         );
         assert_eq!(
-            rows[8][8]["text"]["button"]["style"]["@type"],
+            rows[5][5]["text"]["button"]["style"]["@type"],
             "buttonStyleLink"
         );
 
@@ -296,12 +306,12 @@ mod tests {
             decode_callback_action(place),
             Some(CallbackAction::Place { row: 0, col: 0 })
         );
-        let bottom_right = board[15][15]["text"]["button"]["type"]["data"]
+        let bottom_right = board[10][10]["text"]["button"]["type"]["data"]
             .as_str()
             .unwrap();
         assert_eq!(
             decode_callback_action(bottom_right),
-            Some(CallbackAction::Place { row: 14, col: 14 })
+            Some(CallbackAction::Place { row: 9, col: 9 })
         );
     }
 

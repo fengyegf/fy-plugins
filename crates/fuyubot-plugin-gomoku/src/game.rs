@@ -1,9 +1,9 @@
 //! 五子棋规则与 AI。
 //!
-//! 棋盘固定 15×15；玩家执黑先手，AI 执白。这里不依赖宿主或 Telegram，
+//! 棋盘固定 10×10；玩家执黑先手，AI 执白。这里不依赖宿主或 Telegram，
 //! 所有落子、悔棋、胜负判断与 AI 选点都可以直接单测。
 
-pub const SIZE: usize = 15;
+pub const SIZE: usize = 10;
 pub const EMPTY: u8 = 0;
 pub const BLACK: u8 = 1;
 pub const WHITE: u8 = 2;
@@ -123,7 +123,7 @@ impl Game {
     }
 }
 
-/// 棋盘坐标 → `h8` 形式。
+/// 棋盘坐标 → 棋谱里的坐标形式。
 pub fn coordinate(row: usize, col: usize) -> String {
     if row >= SIZE || col >= SIZE {
         return String::new();
@@ -308,9 +308,9 @@ mod tests {
 
     #[test]
     fn coordinates_render_for_move_history() {
-        assert_eq!(coordinate(7, 7), "h8");
-        assert_eq!(coordinate(14, 0), "a1");
-        assert_eq!(coordinate(0, 14), "o15");
+        assert_eq!(coordinate(4, 4), "e6");
+        assert_eq!(coordinate(9, 0), "a1");
+        assert_eq!(coordinate(0, 9), "j10");
     }
 
     #[test]
@@ -329,28 +329,28 @@ mod tests {
     #[test]
     fn human_move_is_followed_by_ai_move() {
         let mut game = Game::new();
-        let outcome = game.place_human(7, 7).unwrap();
+        let outcome = game.place_human(4, 4).unwrap();
         assert_eq!(outcome, Outcome::Playing);
         assert_eq!(game.moves.len(), 2);
-        assert_eq!(game.board[7][7], BLACK);
+        assert_eq!(game.board[4][4], BLACK);
         assert_eq!(game.moves[1].stone, WHITE);
     }
 
     #[test]
     fn occupied_cell_is_rejected() {
         let mut game = Game::new();
-        game.place_human(7, 7).unwrap();
-        assert!(game.place_human(7, 7).is_err());
+        game.place_human(4, 4).unwrap();
+        assert!(game.place_human(4, 4).is_err());
         assert_eq!(game.moves.len(), 2);
     }
 
     #[test]
     fn ai_takes_an_immediate_win() {
         let mut board = [[EMPTY; SIZE]; SIZE];
-        board[7][3..7].fill(WHITE);
-        board[10][10] = BLACK;
+        board[5][3..7].fill(WHITE);
+        board[8][8] = BLACK;
         let (row, col) = choose_ai_move(&board, &[]).unwrap();
-        assert_eq!(row, 7);
+        assert_eq!(row, 5);
         assert!(col == 2 || col == 7, "应落在四连的端点，实际 {col}");
     }
 
@@ -358,7 +358,7 @@ mod tests {
     fn ai_blocks_an_immediate_human_win() {
         let mut board = [[EMPTY; SIZE]; SIZE];
         board[4][4..8].fill(BLACK);
-        board[10][10] = WHITE;
+        board[8][8] = WHITE;
         let (row, col) = choose_ai_move(&board, &[]).unwrap();
         assert_eq!(row, 4);
         assert!(col == 3 || col == 8, "应封堵四连的端点，实际 {col}");
@@ -367,7 +367,7 @@ mod tests {
     #[test]
     fn undo_removes_human_and_ai_moves() {
         let mut game = Game::new();
-        game.place_human(7, 7).unwrap();
+        game.place_human(4, 4).unwrap();
         let removed = game.undo().unwrap();
         assert_eq!(removed.stone, BLACK);
         assert!(game.moves.is_empty());
@@ -382,6 +382,6 @@ mod tests {
         assert_eq!(game.outcome, Outcome::WhiteWon);
         assert!(game.resigned);
         assert!(!game.resign());
-        assert!(game.place_human(7, 7).is_err());
+        assert!(game.place_human(4, 4).is_err());
     }
 }

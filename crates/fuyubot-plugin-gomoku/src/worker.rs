@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use fuyubot_plugin_api::{HostApi, HostExt, parse_payload};
+use fuyubot_plugin_api::{HostApi, HostExt, LogLevel, parse_payload};
 use serde_json::Value;
 
 use crate::game::{Game, Outcome};
@@ -158,13 +158,20 @@ impl CallbackQuery {
         let data = payload.get("data").and_then(Value::as_str)?;
         let action = render::decode_callback_action(data)?;
         Some(Self {
-            id: update.get("id").and_then(Value::as_i64)?,
-            sender_user_id: update.get("sender_user_id").and_then(Value::as_i64)?,
-            chat_id: update.get("chat_id").and_then(Value::as_i64)?,
-            message_id: update.get("message_id").and_then(Value::as_i64)?,
+            id: json_i64(update.get("id")?)?,
+            sender_user_id: json_i64(update.get("sender_user_id")?)?,
+            chat_id: json_i64(update.get("chat_id")?)?,
+            message_id: json_i64(update.get("message_id")?)?,
             action,
         })
     }
+}
+
+/// TDLib 的 JSON 里 int53 是数字，int64 是字符串（例如 callback query 的 `id`）。
+fn json_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_str()?.parse::<i64>().ok())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -196,6 +203,13 @@ fn handle_update(host: &HostApi, sessions: &mut HashMap<i64, Session>, update: V
     if update.get("@type").and_then(Value::as_str) == Some("updateNewCallbackQuery") {
         if let Some(callback) = CallbackQuery::parse(&update) {
             handle_callback(host, sessions, callback);
+        } else if let Some(data) = update
+            .get("payload")
+            .and_then(|payload| payload.get("data"))
+            .and_then(Value::as_str)
+            && render::callback_belongs_to_gomoku(data)
+        {
+            host.warn(&format!("gomoku: 无法解析棋盘回调数据：{data}"));
         }
         return;
     }
@@ -293,11 +307,20 @@ fn command_resign(host: &HostApi, sessions: &mut HashMap<i64, Session>, message:
 }
 
 fn handle_callback(host: &HostApi, sessions: &mut HashMap<i64, Session>, callback: CallbackQuery) {
+    host.log(
+        LogLevel::Debug,
+        &format!(
+            "gomoku: 收到回调 {:?} chat={} message={} sender={}",
+            callback.action, callback.chat_id, callback.message_id, callback.sender_user_id
+        ),
+    );
     if callback.chat_id <= 0 {
+        host.log(LogLevel::Debug, "gomoku: 拒绝群聊/非私聊回调");
         let _ = transport::answer_callback(host, callback.id, "五子棋仅支持在私聊中使用。", true);
         return;
     }
     let Some(session) = sessions.get_mut(&callback.chat_id) else {
+        host.log(LogLevel::Debug, "gomoku: 回调对应的私聊没有活跃棋局");
         let _ = transport::answer_callback(
             host,
             callback.id,
@@ -307,10 +330,24 @@ fn handle_callback(host: &HostApi, sessions: &mut HashMap<i64, Session>, callbac
         return;
     };
     if session.owner_user_id != callback.sender_user_id {
+        host.log(
+            LogLevel::Debug,
+            &format!(
+                "gomoku: 回调用户不匹配 session_owner={} sender={}",
+                session.owner_user_id, callback.sender_user_id
+            ),
+        );
         let _ = transport::answer_callback(host, callback.id, "只能操作自己的棋局。", false);
         return;
     }
     if session.message_id != callback.message_id {
+        host.log(
+            LogLevel::Debug,
+            &format!(
+                "gomoku: 回调消息不匹配 session_message={} callback_message={}",
+                session.message_id, callback.message_id
+            ),
+        );
         let _ = transport::answer_callback(
             host,
             callback.id,
@@ -455,7 +492,7 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode("gomoku:new");
         let update = json!({
             "@type": "updateNewCallbackQuery",
-            "id": 99,
+            "id": "99",
             "sender_user_id": 42,
             "chat_id": 42,
             "message_id": 10,
@@ -478,7 +515,7 @@ mod tests {
         let place = base64::engine::general_purpose::STANDARD.encode("gomoku:place:7:7");
         let move_update = json!({
             "@type": "updateNewCallbackQuery",
-            "id": 100,
+            "id": "100",
             "sender_user_id": 42,
             "chat_id": 42,
             "message_id": 10,
