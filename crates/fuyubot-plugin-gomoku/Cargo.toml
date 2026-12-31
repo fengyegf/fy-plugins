@@ -3,10 +3,10 @@
 # 同时产出 cdylib（宿主加载）与 rlib（单元测试可直接使用内部模块）。
 [package]
 name = "fuyubot-plugin-gomoku"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
-description = "在 Telegram 私聊中用富文本表格下五子棋"
+description = "私聊用富文本表格与 AI 下五子棋，群里两人轮流对弈"
 
 [lib]
 name = "gomoku"

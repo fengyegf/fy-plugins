@@ -1,7 +1,10 @@
 //! 五子棋规则与 AI。
 //!
-//! 棋盘固定 10×10；玩家执黑先手，AI 执白。这里不依赖宿主或 Telegram，
-//! 所有落子、悔棋、胜负判断与 AI 选点都可以直接单测。
+//! 棋盘固定 10×10。两种模式共用同一套规则与胜负判定：
+//! - 人机（私聊）：玩家执黑先手，落子后 AI 立刻执白应手；
+//! - 双人（群聊）：双方轮流落子，每步只落一子。
+//!
+//! 这里不依赖宿主或 Telegram，所有落子、悔棋、胜负判断与 AI 选点都可以直接单测。
 
 pub const SIZE: usize = 10;
 pub const EMPTY: u8 = 0;
@@ -101,6 +104,68 @@ impl Game {
         }
         self.resigned = true;
         self.outcome = Outcome::WhiteWon;
+        true
+    }
+
+    /// 双人模式：当前该谁落子。黑棋先手，之后黑白交替。
+    pub fn side_to_move(&self) -> u8 {
+        if self.moves.len().is_multiple_of(2) {
+            BLACK
+        } else {
+            WHITE
+        }
+    }
+
+    /// 双人模式落一子：只落当前回合方的棋子，不自动应手。
+    pub fn place(&mut self, row: usize, col: usize) -> Result<Outcome, String> {
+        if self.outcome != Outcome::Playing {
+            return Err("对局已经结束，点击“新对局”继续。".to_owned());
+        }
+        if row >= SIZE || col >= SIZE {
+            return Err("位置超出棋盘范围。".to_owned());
+        }
+        if self.board[row][col] != EMPTY {
+            return Err("这里已经有棋子了。".to_owned());
+        }
+
+        let stone = self.side_to_move();
+        self.put(row, col, stone);
+        if let Some(outcome) = self.terminal_outcome(row, col, stone) {
+            self.outcome = outcome;
+            return Ok(outcome);
+        }
+        Ok(Outcome::Playing)
+    }
+
+    /// 双人模式悔棋：只撤回最近一手，让悔棋方重新落子。
+    pub fn undo_last(&mut self) -> Option<Move> {
+        let last = self.moves.pop()?;
+        self.board[last.row][last.col] = EMPTY;
+        self.outcome = Outcome::Playing;
+        self.resigned = false;
+        Some(last)
+    }
+
+    /// 双人模式悔棋：只有最近一手属于 `stone` 方时才能撤回，
+    /// 避免一方在对方落子后把对方的棋子拿掉。
+    pub fn undo_by(&mut self, stone: u8) -> Option<Move> {
+        if self.moves.last()?.stone != stone {
+            return None;
+        }
+        self.undo_last()
+    }
+
+    /// 双人模式认输：`stone` 一方认输，对手获胜。
+    pub fn resign_side(&mut self, stone: u8) -> bool {
+        if self.outcome != Outcome::Playing {
+            return false;
+        }
+        self.resigned = true;
+        self.outcome = if stone == BLACK {
+            Outcome::WhiteWon
+        } else {
+            Outcome::BlackWon
+        };
         true
     }
 
@@ -383,5 +448,69 @@ mod tests {
         assert!(game.resigned);
         assert!(!game.resign());
         assert!(game.place_human(4, 4).is_err());
+    }
+
+    #[test]
+    fn two_player_places_one_stone_per_turn() {
+        let mut game = Game::new();
+        assert_eq!(game.side_to_move(), BLACK);
+        assert_eq!(game.place(4, 4).unwrap(), Outcome::Playing);
+        assert_eq!(game.moves.len(), 1);
+        assert_eq!(game.board[4][4], BLACK);
+        assert_eq!(game.side_to_move(), WHITE);
+        assert_eq!(game.place(4, 5).unwrap(), Outcome::Playing);
+        assert_eq!(game.board[4][5], WHITE);
+        assert_eq!(game.side_to_move(), BLACK);
+        assert!(game.place(4, 5).is_err());
+        assert_eq!(game.moves.len(), 2);
+    }
+
+    #[test]
+    fn two_player_win_stops_play() {
+        let mut game = Game::new();
+        for col in 0..4usize {
+            assert_eq!(game.place(6, col).unwrap(), Outcome::Playing);
+            assert_eq!(game.place(0, col).unwrap(), Outcome::Playing);
+        }
+        assert_eq!(game.place(6, 4).unwrap(), Outcome::BlackWon);
+        assert_eq!(game.outcome, Outcome::BlackWon);
+        assert!(game.place(8, 8).is_err());
+    }
+
+    #[test]
+    fn undo_last_removes_a_single_stone_and_turn_returns() {
+        let mut game = Game::new();
+        game.place(4, 4).unwrap();
+        game.place(4, 5).unwrap();
+        let removed = game.undo_last().unwrap();
+        assert_eq!((removed.row, removed.col, removed.stone), (4, 5, WHITE));
+        assert_eq!(game.moves.len(), 1);
+        assert_eq!(game.board[4][5], EMPTY);
+        assert_eq!(game.side_to_move(), WHITE);
+        assert!(game.undo_last().is_some());
+        assert!(game.undo_last().is_none());
+    }
+
+    #[test]
+    fn undo_by_only_allows_the_owner_of_the_last_move() {
+        let mut game = Game::new();
+        game.place(4, 4).unwrap();
+        assert!(game.undo_by(WHITE).is_none());
+        assert_eq!(game.moves.len(), 1);
+        assert!(game.undo_by(BLACK).is_some());
+        assert!(game.moves.is_empty());
+    }
+
+    #[test]
+    fn resign_side_awards_win_to_the_opponent() {
+        let mut black_resigns = Game::new();
+        assert!(black_resigns.resign_side(BLACK));
+        assert_eq!(black_resigns.outcome, Outcome::WhiteWon);
+
+        let mut white_resigns = Game::new();
+        assert!(white_resigns.resign_side(WHITE));
+        assert_eq!(white_resigns.outcome, Outcome::BlackWon);
+        assert!(white_resigns.resigned);
+        assert!(!white_resigns.resign_side(BLACK));
     }
 }

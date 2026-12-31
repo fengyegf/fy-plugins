@@ -1,7 +1,8 @@
-//! 私聊五子棋插件。
+//! 五子棋插件。
 //!
 //! 只用 Telegram 原生富文本消息：10×10 表格棋盘、状态引用块、可展开棋谱和
-//! 棋盘单元格回调按钮。命令与回调全部限定在私聊，群聊里静默忽略。
+//! 棋盘单元格回调按钮。私聊里和 AI 下棋；群聊里发起一局、由另一人点击
+//! “接受棋局”后双方轮流落子。
 
 pub mod game;
 pub mod render;
@@ -14,9 +15,9 @@ use crate::worker::Worker;
 
 const COMMAND_PAYLOAD: &str = r#"{
   "name": "gomoku",
-  "description": "私聊五子棋：AI 对弈、可点击富文本棋盘与操作按钮",
+  "description": "五子棋：私聊与 AI 对弈，群里可两人轮流落子",
   "role": "user",
-  "scopes": ["private"],
+  "scopes": ["private", "group"],
   "hidden": false
 }"#;
 
@@ -50,7 +51,7 @@ impl Plugin for GomokuPlugin {
         self.subscriptions = vec![message_sub, callback_sub];
         self.worker = Some(worker);
         register_command(&self.host);
-        self.host.info("gomoku: 已启动（仅私聊）");
+        self.host.info("gomoku: 已启动（私聊 AI / 群聊双人）");
         Ok(())
     }
 
@@ -66,7 +67,7 @@ impl Plugin for GomokuPlugin {
     }
 
     fn description() -> &'static str {
-        "在私聊中用富文本表格与 AI 下五子棋"
+        "私聊与 AI 下五子棋，群里两人轮流落子"
     }
 }
 
@@ -94,11 +95,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn command_is_registered_for_private_chats_only() {
+    fn command_is_registered_for_private_and_group_chats() {
         let value: serde_json::Value = serde_json::from_str(COMMAND_PAYLOAD).unwrap();
         assert_eq!(value["name"], "gomoku");
         assert_eq!(value["role"], "user");
-        assert_eq!(value["scopes"], serde_json::json!(["private"]));
+        assert_eq!(value["scopes"], serde_json::json!(["private", "group"]));
         assert_eq!(value["hidden"], false);
     }
 

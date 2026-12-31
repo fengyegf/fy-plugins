@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "fengyegf.gomoku",
   "name": "五子棋",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "kind": "native",
   "entry": "bin/gomoku.dll",
   "abi": 6,
@@ -14,6 +14,6 @@
     "android-x86_64"
   ],
   "depends": [],
-  "description": "在 Telegram 私聊中用富文本表格与 AI 下五子棋。",
+  "description": "在 Telegram 私聊中用富文本表格与 AI 下五子棋，也可在群里两人轮流对弈。",
   "homepage": "https://github.com/fengyegf/fy-plugins/tree/main/crates/fuyubot-plugin-gomoku"
 }
